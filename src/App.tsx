@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as RMouseEvent,
   type PointerEvent as RPointerEvent,
   type ReactNode,
   type TouchEvent,
@@ -23,6 +24,7 @@ type Chat = { id: number; title: string; messages: Msg[] };
 type VoicePhase = "idle" | "listening" | "thinking" | "speaking";
 type Anchor = { x: number; y: number; above: boolean };
 type MenuItem = { label: string; Icon: typeof I.CopyIcon; fn: () => void; danger?: boolean };
+type MenuState = { msg: Msg; x: number; y: number };
 type Handlers = {
   onSend: (t: string) => void;
   onVoice: () => void;
@@ -81,12 +83,21 @@ const seedChats: Chat[] = [
       { id: 4, role: "assistant", text: CODE_SAMPLE, seconds: 4 },
     ],
   },
-  { id: 3, title: "週末の過ごし方", messages: [] },
+  {
+    id: 3,
+    title: "週末の過ごし方",
+    messages: [
+      { id: 5, role: "user", text: "週末に東京でできる軽いアクティビティを教えて" },
+      { id: 6, role: "assistant", text: "代々木公園の散歩や、谷根千エリアの古い街並みの散策がおすすめです。", seconds: 2 },
+    ],
+  },
   { id: 4, title: "文章の要約", messages: [] },
 ];
 
 const mockReply = (q: string) =>
   `「${q}」について確認しました。\n\nこれはモックの返信です。実際の回答がここに、文字が順番に現れるように表示されます。`;
+
+const isDesktop = () => window.matchMedia("(min-width: 900px)").matches;
 
 const copyText = async (t: string) => {
   try {
@@ -96,6 +107,80 @@ const copyText = async (t: string) => {
     return false;
   }
 };
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/* 表示・非表示のアニメーション用：閉じる動きが終わるまで要素を残す */
+function usePresence(open: boolean, ms: number) {
+  const [present, setPresent] = useState(open);
+  useLayoutEffect(() => {
+    if (open) {
+      setPresent(true);
+      return;
+    }
+    const t = window.setTimeout(() => setPresent(false), ms);
+    return () => window.clearTimeout(t);
+  }, [open, ms]);
+  return { present: present || open, leaving: !open && present };
+}
+
+/* ネットに繋がっているかを監視する */
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+  return online;
+}
+
+/* 送信時に、入力欄の文字が右上へ「ぴゅっ」と飛んでいく */
+function flyGhost(text: string, from: HTMLElement | null) {
+  if (!from) return;
+  const r = from.getBoundingClientRect();
+  const target = document.querySelector(".messages")?.getBoundingClientRect();
+  const width = Math.min(r.width - 14, 420);
+  const left = r.left + 14;
+  const top = r.top + 9;
+  const tx = (target?.right ?? window.innerWidth) - 26;
+  const ty = (target?.bottom ?? r.top) - 64;
+  const g = document.createElement("div");
+  g.className = "ghost-send";
+  g.textContent = text;
+  g.style.left = `${left}px`;
+  g.style.top = `${top}px`;
+  g.style.width = `${width}px`;
+  document.body.appendChild(g);
+  const dx = tx - (left + width);
+  const dy = ty - top;
+  g.animate(
+    [
+      { transform: "translate3d(0,0,0) scale(1)", opacity: 1 },
+      { transform: `translate3d(${dx * 0.7}px, ${dy * 0.85}px, 0) scale(0.97)`, opacity: 1, offset: 0.7 },
+      { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.55)`, opacity: 0 },
+    ],
+    { duration: 430, easing: "cubic-bezier(0.55, 0, 0.9, 0.5)", fill: "forwards" },
+  ).onfinish = () => g.remove();
+}
+
+/* 検索語を黄色くハイライト */
+function Highlight({ text, q }: { text: string; q: string }) {
+  if (!q) return <>{text}</>;
+  const parts = text.split(new RegExp(`(${escapeRe(q)})`, "gi"));
+  return (
+    <>
+      {parts.map((p, i) =>
+        i % 2 === 1 ? <mark key={i}>{p}</mark> : <span key={i}>{p}</span>,
+      )}
+    </>
+  );
+}
 
 /* ==========================================================
    小さな部品
@@ -148,7 +233,7 @@ function useLongPress(onLong: (x: number, y: number) => void, ms = 420) {
     onPointerUp: clear,
     onPointerLeave: clear,
     onPointerCancel: clear,
-    onContextMenu: (e: React.MouseEvent) => {
+    onContextMenu: (e: RMouseEvent) => {
       e.preventDefault();
       clear();
       if (!fired.current) onLong(e.clientX, e.clientY);
@@ -157,24 +242,28 @@ function useLongPress(onLong: (x: number, y: number) => void, ms = 420) {
   };
 }
 
-/* ドロップダウン：body 直下に描くので、親の overflow で隠れない */
+/* ドロップダウン：body直下に描画し、開閉どちらもアニメーションする */
 function Popover({
+  open,
   anchor,
   width = 220,
   onClose,
   className = "",
   children,
 }: {
+  open: boolean;
   anchor: Anchor;
   width?: number;
   onClose: () => void;
   className?: string;
   children: ReactNode;
 }) {
+  const { present, leaving } = usePresence(open, 200);
   const ref = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden", left: 0, top: 0, width });
 
   useLayoutEffect(() => {
+    if (!present) return;
     const el = ref.current;
     if (!el) return;
     const h = el.offsetHeight;
@@ -186,31 +275,86 @@ function Popover({
     if (!anchor.above && top + h > vh - 10) top = anchor.y - h - 8;
     top = Math.min(Math.max(10, top), vh - h - 10);
     setStyle({ left, top, width });
-  }, [anchor, width]);
+  }, [anchor, width, present]);
 
   useEffect(() => {
+    if (!open) return;
     const k = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     // キャプチャ段階で受けて、途中の要素に止められないようにする
     document.addEventListener("keydown", k, true);
     return () => document.removeEventListener("keydown", k, true);
-  }, [onClose]);
+  }, [open, onClose]);
+
+  if (!present) return null;
 
   return createPortal(
     <>
       <div
-        className="pop-backdrop"
+        className={`pop-backdrop ${leaving ? "leaving" : ""}`}
         onClick={onClose}
         onContextMenu={(e) => {
           e.preventDefault();
           onClose();
         }}
       />
-      <div ref={ref} className={`pop ${className}`} style={style} role="menu">
+      <div ref={ref} className={`pop ${className} ${leaving ? "leaving" : ""}`} style={style} role="menu">
         {children}
       </div>
     </>,
+    document.body,
+  );
+}
+
+/* アカウントのモーダル */
+function AccountModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { present, leaving } = usePresence(open, 260);
+  if (!present) return null;
+  return createPortal(
+    <div className={`modal-root ${leaving ? "leaving" : ""}`}>
+      <div className="modal-backdrop" onClick={onClose} />
+      <div className="modal" role="dialog" aria-modal="true" aria-label="アカウント">
+        <div className="modal-head">
+          <div className="acct-avatar">ユ</div>
+          <div className="acct-id">
+            <b>ユーザー</b>
+            <small>user@example.com</small>
+          </div>
+          <button className="circle-btn sm" onClick={onClose} aria-label="閉じる">
+            <I.CloseIcon size={16} />
+          </button>
+        </div>
+
+        <div className="plan">
+          <div className="plan-text">
+            <b>無料プラン</b>
+            <small>基本機能をご利用中です</small>
+          </div>
+          <button className="pill-btn sm">アップグレード</button>
+        </div>
+
+        <div className="acct-list">
+          <button className="acct-row" onClick={onClose}>
+            <I.GearIcon size={17} />
+            <span>設定</span>
+          </button>
+          <button className="acct-row" onClick={onClose}>
+            <I.BoltIcon size={17} />
+            <span>使用状況</span>
+          </button>
+          <button className="acct-row" onClick={onClose}>
+            <I.HelpIcon size={17} />
+            <span>ヘルプ</span>
+          </button>
+        </div>
+
+        <button className="acct-row danger" onClick={onClose}>
+          <I.LogoutIcon size={17} />
+          <span>ログアウト</span>
+        </button>
+      </div>
+    </div>,
     document.body,
   );
 }
@@ -261,15 +405,7 @@ function Formatted({ text }: { text: string }) {
    メッセージ
    ========================================================== */
 
-function UserMessage({
-  m,
-  editing,
-  h,
-}: {
-  m: Msg;
-  editing: boolean;
-  h: Handlers;
-}) {
+function UserMessage({ m, editing, h }: { m: Msg; editing: boolean; h: Handlers }) {
   const [draft, setDraft] = useState(m.text);
   const lp = useLongPress((x, y) => h.onMenu(m, x, y));
 
@@ -279,7 +415,7 @@ function UserMessage({
 
   if (editing) {
     return (
-      <div className="msg user editing">
+      <div className="msg user editing" data-mid={m.id}>
         <textarea
           autoFocus
           rows={2}
@@ -303,7 +439,7 @@ function UserMessage({
   }
 
   return (
-    <div className="msg user" {...lp}>
+    <div className="msg user" data-mid={m.id} {...lp}>
       {m.text}
     </div>
   );
@@ -317,7 +453,7 @@ function AssistantMessage({ m, h }: { m: Msg; h: Handlers }) {
   const lp = useLongPress((x, y) => h.onMenu(m, x, y));
 
   return (
-    <div className="msg assistant" {...lp}>
+    <div className="msg assistant" data-mid={m.id} {...lp}>
       {m.seconds !== undefined && (
         <>
           <button className="thought" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
@@ -333,11 +469,7 @@ function AssistantMessage({ m, h }: { m: Msg; h: Handlers }) {
         </>
       )}
       <div className="answer">
-        {typing ? (
-          <Typewriter text={m.text} onDone={() => setDone(true)} />
-        ) : (
-          <Formatted text={m.text} />
-        )}
+        {typing ? <Typewriter text={m.text} onDone={() => setDone(true)} /> : <Formatted text={m.text} />}
       </div>
 
       {done && (
@@ -376,8 +508,8 @@ function AssistantMessage({ m, h }: { m: Msg; h: Handlers }) {
 function Hero({ onPick }: { onPick: (s: string) => void }) {
   return (
     <div className="hero">
-      <div className="hero-orb">
-        <ThinkingOrb state="breathing" size={64} theme="dark" />
+      <div className="hero-logo">
+        <I.LogoMark size={96} />
       </div>
       <h2>今日は何を調べましょう？</h2>
       <p className="hero-sub">テキストでも音声でも、気軽に話しかけてください。</p>
@@ -394,123 +526,117 @@ function Hero({ onPick }: { onPick: (s: string) => void }) {
 }
 
 /* ==========================================================
-   サイドバー（検索つき）
+   サイドバー（PCは縮小表示・スマホはスライド）
    ========================================================== */
 
 function Sidebar({
-  chats,
-  activeId,
   open,
-  onSelect,
-  onNew,
   searchOpen,
   onToggleSearch,
   query,
   onQuery,
+  onAccount,
+  onNew,
+  onToggle,
 }: {
-  chats: Chat[];
-  activeId: number;
   open: boolean;
-  onSelect: (id: number) => void;
-  onNew: () => void;
   searchOpen: boolean;
   onToggleSearch: () => void;
   query: string;
   onQuery: (q: string) => void;
+  onAccount: () => void;
+  onNew: () => void;
+  onToggle: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const q = query.trim();
-  const list = q ? chats.filter((c) => c.title.includes(q) || c.messages.some((m) => m.text.includes(q))) : chats;
 
   useEffect(() => {
     if (!searchOpen) return;
-    const t = window.setTimeout(() => inputRef.current?.focus(), 280);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 320);
     return () => window.clearTimeout(t);
   }, [searchOpen]);
 
-  const snippet = (c: Chat) => {
-    const m = c.messages.find((x) => x.text.includes(q));
-    if (!m) return null;
-    const i = m.text.indexOf(q);
-    return m.text.slice(Math.max(0, i - 8), i + q.length + 16);
-  };
+  const tab = open ? 0 : -1;
 
   return (
-    <aside className="sidebar" aria-hidden={!open}>
-      <div className="side-top">
-        <button
-          className={`circle-btn ${searchOpen ? "on" : ""}`}
-          onClick={onToggleSearch}
-          aria-label={searchOpen ? "検索を閉じる" : "検索"}
-          aria-expanded={searchOpen}
-          tabIndex={open ? 0 : -1}
-        >
-          {searchOpen ? <I.CloseIcon size={19} /> : <I.SearchIcon size={19} />}
-        </button>
+    <aside
+      className="sidebar"
+      aria-hidden={!open}
+      onClick={(e) => {
+        // PCではサイドバーの何もない場所を押すと開閉する（ボタン・入力欄は除く）
+        if (!isDesktop()) return;
+        if ((e.target as HTMLElement).closest("button, input, .search-morph")) return;
+        onToggle();
+      }}
+    >
+      <div className="brand">
+        <span className="logo-tile">
+          <I.LogoMark size={36} />
+        </span>
       </div>
 
-      <div className={`search ${searchOpen ? "open" : ""}`}>
-        <div className="search-inner">
-          <label className="search-field">
-            <I.SearchIcon size={16} />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => onQuery(e.target.value)}
-              placeholder="チャットを検索"
-              tabIndex={searchOpen ? 0 : -1}
-            />
-            {query && (
-              <button className="search-clear" onClick={() => onQuery("")} aria-label="入力を消す" tabIndex={searchOpen ? 0 : -1}>
-                <I.CloseIcon size={14} />
-              </button>
-            )}
-          </label>
+      <div className="side-top">
+        <div
+          className={`search-morph ${searchOpen ? "open" : ""}`}
+          onClick={() => {
+            if (!searchOpen) onToggleSearch();
+          }}
+        >
+          <button
+            className="search-trigger"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSearch();
+            }}
+            aria-label={searchOpen ? "検索を閉じる" : "検索"}
+            aria-expanded={searchOpen}
+            tabIndex={tab}
+          >
+            {searchOpen ? <I.CloseIcon size={18} /> : <I.SearchIcon size={18} />}
+          </button>
+          <input
+            ref={inputRef}
+            className="search-input"
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            placeholder="チャットを検索"
+            tabIndex={searchOpen ? 0 : -1}
+          />
+          <button
+            className={`search-clear ${query ? "show" : ""}`}
+            onClick={() => onQuery("")}
+            aria-label="入力を消す"
+            tabIndex={searchOpen && query ? 0 : -1}
+          >
+            <I.CloseIcon size={13} />
+          </button>
         </div>
       </div>
 
       <nav className="side-nav">
         {NAV.map(({ label, Icon }, i) => (
-          <button key={label} className="nav-item" style={{ "--i": i } as CSSProperties} tabIndex={open ? 0 : -1}>
+          <button key={label} className="nav-item" title={label} style={{ "--i": i } as CSSProperties} tabIndex={tab}>
             <Icon size={20} />
-            <span>{label}</span>
+            <span className="label">{label}</span>
           </button>
         ))}
       </nav>
 
       <div className="premium" style={{ "--i": 4 } as CSSProperties}>
         <I.SparkIcon size={20} />
-        <div className="premium-text">
+        <div className="premium-text label">
           <b>33%オフで Premium</b>
           <small>新機能への早期アクセス</small>
         </div>
       </div>
 
-      <div className="recent-label">{q ? `検索結果 ${list.length}件` : "最近"}</div>
-      <ul className="recent">
-        {list.map((c, i) => (
-          <li key={`${c.id}-${q}`}>
-            <button
-              className={`recent-item ${c.id === activeId ? "active" : ""} ${q ? "hit" : ""}`}
-              style={{ "--i": i } as CSSProperties}
-              onClick={() => onSelect(c.id)}
-              tabIndex={open ? 0 : -1}
-            >
-              <span className="recent-title">{c.title}</span>
-              {q && snippet(c) && <small>{snippet(c)}</small>}
-            </button>
-          </li>
-        ))}
-        {q && list.length === 0 && <li className="empty">一致するチャットはありません</li>}
-      </ul>
-
       <div className="side-foot">
-        <button className="avatar" aria-label="アカウント" tabIndex={open ? 0 : -1}>
+        <button className="avatar" aria-label="アカウント" onClick={onAccount} tabIndex={tab}>
           <I.UserIcon size={20} />
         </button>
-        <button className="new-chat" onClick={onNew} tabIndex={open ? 0 : -1}>
+        <button className="new-chat" onClick={onNew} tabIndex={tab} title="新しいチャット">
           <I.ComposeIcon size={18} />
-          新しいチャット
+          <span className="label">新しいチャット</span>
         </button>
       </div>
     </aside>
@@ -518,18 +644,30 @@ function Sidebar({
 }
 
 /* ==========================================================
-   入力欄（1行の薄いバー・ドロップダウン）
+   入力欄（1行バー・ドロップダウン・送信アニメーション）
    ========================================================== */
 
-function Composer({ thinking, onSend, onVoice }: { thinking: boolean; onSend: (t: string) => void; onVoice: () => void }) {
+function Composer({
+  thinking,
+  offline,
+  onSend,
+  onVoice,
+}: {
+  thinking: boolean;
+  offline: boolean;
+  onSend: (t: string) => void;
+  onVoice: () => void;
+}) {
   const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [plusAnchor, setPlusAnchor] = useState<Anchor | null>(null);
-  const [modelAnchor, setModelAnchor] = useState<Anchor | null>(null);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [plusAnchor, setPlusAnchor] = useState<Anchor>({ x: 0, y: 0, above: true });
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelAnchor, setModelAnchor] = useState<Anchor>({ x: 0, y: 0, above: true });
   const [modelIdx, setModelIdx] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const plusRef = useRef<HTMLButtonElement>(null);
   const modelRef = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
   const mic = useMicrophone();
   const hasText = text.trim().length > 0;
 
@@ -542,31 +680,39 @@ function Composer({ thinking, onSend, onVoice }: { thinking: boolean; onSend: (t
 
   const submit = () => {
     const t = text.trim();
-    if (!t || thinking) return;
-    onSend(t);
+    if (!t || thinking || pending.current || offline) return;
+    pending.current = true;
+    flyGhost(t, taRef.current);
     setText("");
-    setSending(true);
-    window.setTimeout(() => setSending(false), 450);
     requestAnimationFrame(resize);
+    // 文字が飛んでいく途中で、メッセージ本体を表示する
+    window.setTimeout(() => {
+      onSend(t);
+      pending.current = false;
+    }, 240);
   };
 
-  const openAt = (el: HTMLElement | null, set: (a: Anchor) => void) => {
-    if (!el) return;
+  const anchorOf = (el: HTMLElement | null): Anchor | null => {
+    if (!el) return null;
     const r = el.getBoundingClientRect();
-    set({ x: r.left, y: r.top, above: true });
+    return { x: r.left, y: r.top, above: true };
   };
 
   return (
     <footer className="composer">
       <VoiceBeam stream={mic.stream} type="mobile" theme="dark" strength={0.8}>
         <BorderBeam size="md" colorVariant="mono" strength={0.45} active={thinking} theme="dark">
-          <div className={`card ${sending ? "sending" : ""}`}>
+          <div className="card">
             <button
               ref={plusRef}
-              className={`round plus ${plusAnchor ? "is-open" : ""}`}
+              className={`round plus ${plusOpen ? "is-open" : ""}`}
               aria-label="追加"
-              aria-expanded={!!plusAnchor}
-              onClick={() => (plusAnchor ? setPlusAnchor(null) : openAt(plusRef.current, setPlusAnchor))}
+              aria-expanded={plusOpen}
+              onClick={() => {
+                const a = anchorOf(plusRef.current);
+                if (a) setPlusAnchor(a);
+                setPlusOpen((o) => !o);
+              }}
             >
               <I.PlusIcon size={19} />
             </button>
@@ -575,7 +721,7 @@ function Composer({ thinking, onSend, onVoice }: { thinking: boolean; onSend: (t
               ref={taRef}
               rows={1}
               value={text}
-              placeholder="何でも聞いてください"
+              placeholder={offline ? "繋げてください" : "何でも聞いてください"}
               onChange={(e) => {
                 setText(e.target.value);
                 resize();
@@ -593,20 +739,34 @@ function Composer({ thinking, onSend, onVoice }: { thinking: boolean; onSend: (t
                 ref={modelRef}
                 className="model"
                 aria-haspopup="menu"
-                aria-expanded={!!modelAnchor}
-                onClick={() => (modelAnchor ? setModelAnchor(null) : openAt(modelRef.current, setModelAnchor))}
+                aria-expanded={modelOpen}
+                onClick={() => {
+                  const a = anchorOf(modelRef.current);
+                  if (a) setModelAnchor(a);
+                  setModelOpen((o) => !o);
+                }}
               >
                 <I.BoltIcon size={13} />
                 <span className="model-label">{MODELS[modelIdx].label}</span>
-                <I.ChevronDownIcon size={13} className={`chev ${modelAnchor ? "rot" : ""}`} />
+                <I.ChevronDownIcon size={13} className={`chev ${modelOpen ? "rot" : ""}`} />
               </button>
 
-              {hasText ? (
-                <button className="send-btn" onClick={submit} disabled={thinking} aria-label="送信">
+              <div className="swap">
+                <button
+                  className={`send-btn ${hasText ? "" : "is-off"}`}
+                  onClick={submit}
+                  disabled={thinking || !hasText || offline}
+                  aria-label="送信"
+                  tabIndex={hasText ? 0 : -1}
+                >
                   <I.ArrowUpIcon size={18} />
                 </button>
-              ) : (
-                <button className="voice-pill" onClick={onVoice} aria-label="音声チャットを開始">
+                <button
+                  className={`voice-pill ${hasText ? "is-off" : ""}`}
+                  onClick={onVoice}
+                  aria-label="音声チャットを開始"
+                  tabIndex={hasText ? -1 : 0}
+                >
                   <span className="wave" aria-hidden="true">
                     <i />
                     <i />
@@ -615,48 +775,125 @@ function Composer({ thinking, onSend, onVoice }: { thinking: boolean; onSend: (t
                   </span>
                   <span className="lbl">話す</span>
                 </button>
-              )}
+              </div>
             </div>
           </div>
         </BorderBeam>
       </VoiceBeam>
 
-      {plusAnchor && (
-        <Popover anchor={plusAnchor} width={212} onClose={() => setPlusAnchor(null)} className="menu-pop">
-          {ATTACH_ITEMS.map(({ label, Icon }) => (
-            <button key={label} className="pop-item" role="menuitem" onClick={() => setPlusAnchor(null)}>
-              <span className="pop-icon">
-                <Icon size={17} />
-              </span>
-              <span>{label}</span>
-            </button>
-          ))}
-        </Popover>
+      <Popover open={plusOpen} anchor={plusAnchor} width={212} onClose={() => setPlusOpen(false)} className="menu-pop">
+        {ATTACH_ITEMS.map(({ label, Icon }) => (
+          <button key={label} className="pop-item" role="menuitem" onClick={() => setPlusOpen(false)}>
+            <span className="pop-icon">
+              <Icon size={17} />
+            </span>
+            <span>{label}</span>
+          </button>
+        ))}
+      </Popover>
+
+      <Popover open={modelOpen} anchor={modelAnchor} width={228} onClose={() => setModelOpen(false)} className="menu-pop">
+        {MODELS.map((m, i) => (
+          <button
+            key={m.label}
+            className={`pop-item ${i === modelIdx ? "sel" : ""}`}
+            role="menuitemradio"
+            aria-checked={i === modelIdx}
+            onClick={() => {
+              setModelIdx(i);
+              setModelOpen(false);
+            }}
+          >
+            <span className="pop-text">
+              <b>{m.label}</b>
+              <small>{m.desc}</small>
+            </span>
+            {i === modelIdx && <I.CheckIcon size={16} />}
+          </button>
+        ))}
+      </Popover>
+    </footer>
+  );
+}
+
+/* ==========================================================
+   検索結果
+   ========================================================== */
+
+function snip(text: string, q: string) {
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return text.slice(0, 60);
+  const start = Math.max(0, idx - 24);
+  return (start > 0 ? "…" : "") + text.slice(start, idx + q.length + 40) + (idx + q.length + 40 < text.length ? "…" : "");
+}
+
+function SearchResults({ q, chats, onOpen }: { q: string; chats: Chat[]; onOpen: (chatId: number, msgId: number | null) => void }) {
+  const term = q.trim();
+  const items: { chat: Chat; msg: Msg | null }[] = [];
+  if (term) {
+    chats.forEach((c) => {
+      if (c.title.includes(term)) items.push({ chat: c, msg: null });
+      c.messages.forEach((m) => {
+        if (m.text.toLowerCase().includes(term.toLowerCase())) items.push({ chat: c, msg: m });
+      });
+    });
+  }
+
+  return (
+    <section className="results">
+      <div className="results-head">
+        <h2>{term ? <>「{term}」の検索結果</> : "検索"}</h2>
+        {term && <span>{items.length}件</span>}
+      </div>
+
+      {!term && (
+        <div className="results-empty">
+          <div className="results-icon">
+            <I.SearchIcon size={22} />
+          </div>
+          <p>キーワードを入力してください</p>
+          <small>チャットのタイトルと会話の中から探せます</small>
+        </div>
       )}
 
-      {modelAnchor && (
-        <Popover anchor={modelAnchor} width={228} onClose={() => setModelAnchor(null)} className="menu-pop">
-          {MODELS.map((m, i) => (
-            <button
-              key={m.label}
-              className={`pop-item ${i === modelIdx ? "sel" : ""}`}
-              role="menuitemradio"
-              aria-checked={i === modelIdx}
-              onClick={() => {
-                setModelIdx(i);
-                setModelAnchor(null);
-              }}
-            >
-              <span className="pop-text">
-                <b>{m.label}</b>
-                <small>{m.desc}</small>
-              </span>
-              {i === modelIdx && <I.CheckIcon size={16} />}
-            </button>
-          ))}
-        </Popover>
+      {term && items.length === 0 && (
+        <div className="results-empty">
+          <div className="results-icon">
+            <I.SearchIcon size={22} />
+          </div>
+          <p>一致する結果はありません</p>
+          <small>別の言葉で試してみてください</small>
+        </div>
       )}
-    </footer>
+
+      <ul className="results-list">
+        {items.map((it, i) => (
+          <li key={`${it.chat.id}-${it.msg?.id ?? "title"}`}>
+            <button
+              className="result"
+              style={{ "--i": i } as CSSProperties}
+              onClick={() => onOpen(it.chat.id, it.msg?.id ?? null)}
+            >
+              <span className="result-top">
+                <span className="result-title">
+                  <Highlight text={it.chat.title} q={term} />
+                </span>
+                {it.msg ? (
+                  <span className={`result-role ${it.msg.role}`}>{it.msg.role === "user" ? "あなた" : "アシスタント"}</span>
+                ) : (
+                  <span className="result-role">タイトル</span>
+                )}
+              </span>
+              {it.msg && (
+                <span className="result-snip">
+                  <Highlight text={snip(it.msg.text, term)} q={term} />
+                </span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -668,11 +905,15 @@ function ChatScreen({
   chat,
   thinking,
   editingId,
+  focusId,
+  offline,
   h,
 }: {
   chat: Chat;
   thinking: boolean;
   editingId: number | null;
+  focusId: number | null;
+  offline: boolean;
   h: Handlers;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -681,6 +922,17 @@ function ChatScreen({
     const el = scrollRef.current;
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [chat.messages.length, thinking]);
+
+  // 検索結果から開いた時、その発言へ移動して少し光らせる
+  useEffect(() => {
+    if (focusId === null) return;
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-mid="${focusId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("flash");
+    const t = window.setTimeout(() => el.classList.remove("flash"), 1500);
+    return () => window.clearTimeout(t);
+  }, [focusId, chat.id]);
 
   return (
     <>
@@ -708,7 +960,7 @@ function ChatScreen({
         )}
       </div>
 
-      <Composer thinking={thinking} onSend={h.onSend} onVoice={h.onVoice} />
+      <Composer thinking={thinking} offline={offline} onSend={h.onSend} onVoice={h.onVoice} />
     </>
   );
 }
@@ -835,8 +1087,6 @@ function VoiceSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
    アプリ本体
    ========================================================== */
 
-const isDesktop = () => window.matchMedia("(min-width: 900px)").matches;
-
 export default function App() {
   const [chats, setChats] = useState<Chat[]>(seedChats);
   const [activeId, setActiveId] = useState(1);
@@ -845,27 +1095,33 @@ export default function App() {
     return p === "1" || (p === null && isDesktop());
   });
   const [voiceOpen, setVoiceOpen] = useState(() => new URLSearchParams(window.location.search).get("tab") === "voice");
+  const [accountOpen, setAccountOpen] = useState(false);
   const [thinkingFor, setThinkingFor] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [focusId, setFocusId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [menu, setMenu] = useState<{ msg: Msg; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ t: string; k: number } | null>(null);
+  const online = useOnline();
+  const offlineBar = usePresence(!online, 320);
+  const [retryNote, setRetryNote] = useState(false);
   const shellRef = useRef<HTMLDivElement>(null);
   const toastTimer = useRef<number | null>(null);
   const gesture = useRef<{ x0: number; y0: number; p0: number; decided: boolean; active: boolean; p: number } | null>(null);
   const active = chats.find((c) => c.id === activeId) ?? chats[0];
+  const searchMode = searchOpen;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        // PCではサイドバーは常に表示したままにする（スマホのみ閉じる）
-        if (!isDesktop()) setSideOpen(false);
-        setVoiceOpen(false);
-        setSearchOpen(false);
-        setQuery("");
-      }
+      if (e.key !== "Escape") return;
+      if (!isDesktop()) setSideOpen(false);
+      setVoiceOpen(false);
+      setAccountOpen(false);
+      setSearchOpen(false);
+      setQuery("");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -877,13 +1133,13 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 1600);
   };
 
-  /* ---- スワイプ：画面のどこからでも開閉（テキスト入力・コード欄は除外） ---- */
+  /* ---- スワイプ：画面のどこからでも開閉（スマホのみ） ---- */
   const setP = (p: number) => shellRef.current?.style.setProperty("--p", String(p));
 
   const onTouchStart = (e: TouchEvent) => {
-    if (voiceOpen) return;
+    if (voiceOpen || accountOpen || isDesktop()) return;
     const target = e.target as HTMLElement;
-    if (target.closest?.("textarea, input, pre, .code, .pop")) return;
+    if (target.closest?.("textarea, input, pre, .code, .pop, .modal")) return;
     const t = e.touches[0];
     gesture.current = { x0: t.clientX, y0: t.clientY, p0: sideOpen ? 1 : 0, decided: false, active: false, p: sideOpen ? 1 : 0 };
   };
@@ -931,6 +1187,7 @@ export default function App() {
     setChats((cs) => [{ id, title: "新しいチャット", messages: [] }, ...cs]);
     setActiveId(id);
     setEditingId(null);
+    setFocusId(null);
   };
 
   const respond = (chatId: number, userText: string, replaceId?: number) => {
@@ -942,7 +1199,6 @@ export default function App() {
         cs.map((c) => {
           if (c.id !== chatId) return c;
           if (replaceId !== undefined) {
-            // 新しいidにして、タイプライターを最初から再生させる
             return {
               ...c,
               messages: c.messages.map((m) =>
@@ -984,7 +1240,6 @@ export default function App() {
         if (c.id !== active.id) return c;
         const idx = c.messages.findIndex((m) => m.id === msgId);
         if (idx < 0) return c;
-        // 編集した発言より後ろは作り直すので削除
         return { ...c, messages: [...c.messages.slice(0, idx), { ...c.messages[idx], text }] };
       }),
     );
@@ -1010,7 +1265,7 @@ export default function App() {
         await navigator.share({ text: t });
         return;
       } catch {
-        return; // キャンセル
+        return;
       }
     }
     const ok = await copyText(t);
@@ -1040,12 +1295,30 @@ export default function App() {
   const handlers: Handlers = {
     onSend: (t) => send(active.id, t),
     onVoice: () => setVoiceOpen(true),
-    onMenu: (m, x, y) => setMenu({ msg: m, x, y }),
+    onMenu: (m, x, y) => {
+      setMenu({ msg: m, x, y });
+      setMenuOpen(true);
+    },
     onSaveEdit: saveEdit,
     onCancelEdit: () => setEditingId(null),
     onCopy: copy,
     onShare: share,
     onRegen: regen,
+  };
+
+  const openResult = (chatId: number, msgId: number | null) => {
+    setActiveId(chatId);
+    setFocusId(msgId);
+    setEditingId(null);
+    setSearchOpen(false);
+    setQuery("");
+    if (!isDesktop()) setSideOpen(false);
+  };
+
+  const toggleSearch = () => {
+    if (!searchOpen && isDesktop()) setSideOpen(true);
+    setSearchOpen((s) => !s);
+    setQuery("");
   };
 
   return (
@@ -1059,50 +1332,56 @@ export default function App() {
     >
       <Sidebar
         open={sideOpen}
-        chats={chats}
-        activeId={activeId}
-        onSelect={(id) => {
-          setActiveId(id);
-          setEditingId(null);
-          if (!isDesktop()) setSideOpen(false);
-        }}
+        searchOpen={searchOpen}
+        onToggleSearch={toggleSearch}
+        query={query}
+        onQuery={setQuery}
+        onAccount={() => setAccountOpen(true)}
+        onToggle={() => setSideOpen((o) => !o)}
         onNew={() => {
           newChat();
           if (!isDesktop()) setSideOpen(false);
         }}
-        searchOpen={searchOpen}
-        onToggleSearch={() => {
-          setSearchOpen((s) => !s);
-          setQuery("");
-        }}
-        query={query}
-        onQuery={setQuery}
       />
       <div className="scrim" onClick={() => setSideOpen(false)} aria-hidden="true" />
 
       <main className="panel" aria-hidden={voiceOpen}>
         <header className="topbar">
-          <button className="circle-btn" onClick={() => setSideOpen((o) => !o)} aria-label="サイドバーを開閉">
+          <button className="circle-btn menu-btn" onClick={() => setSideOpen((o) => !o)} aria-label="サイドバーを開閉">
             <I.MenuIcon size={19} />
           </button>
-          <div className="title" key={active.title}>
-            {active.title}
+          <div className="title" key={searchMode ? "search" : active.title}>
+            {searchMode ? "検索" : active.title}
           </div>
           <button className="circle-btn" onClick={newChat} aria-label="新しいチャット">
             <I.ComposeIcon size={18} />
           </button>
         </header>
 
-        <ChatScreen chat={active} thinking={thinkingFor === active.id} editingId={editingId} h={handlers} />
+        {searchMode ? (
+          <SearchResults q={query} chats={chats} onOpen={openResult} />
+        ) : (
+          <ChatScreen
+            chat={active}
+            thinking={thinkingFor === active.id}
+            editingId={editingId}
+            focusId={focusId}
+            offline={!online}
+            h={handlers}
+          />
+        )}
       </main>
 
       <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
 
+      <AccountModal open={accountOpen} onClose={() => setAccountOpen(false)} />
+
       {menu && (
         <Popover
+          open={menuOpen}
           anchor={{ x: menu.x, y: menu.y, above: false }}
           width={190}
-          onClose={() => setMenu(null)}
+          onClose={() => setMenuOpen(false)}
           className="ctx-pop"
         >
           {menuItems.map(({ label, Icon, fn, danger }) => (
@@ -1111,7 +1390,7 @@ export default function App() {
               className={`pop-item ${danger ? "danger" : ""}`}
               role="menuitem"
               onClick={() => {
-                setMenu(null);
+                setMenuOpen(false);
                 fn();
               }}
             >
@@ -1122,6 +1401,27 @@ export default function App() {
             </button>
           ))}
         </Popover>
+      )}
+
+      {offlineBar.present && (
+        <div className={`offline-bar ${offlineBar.leaving ? "leaving" : ""}`} role="alert">
+          <span className="offline-icon">
+            <I.WifiOffIcon size={17} />
+          </span>
+          <span className="offline-text">
+            <b>ネットに繋がってないです</b>
+            <small>{retryNote ? "まだ繋がっていません。繋げてからもう一度お試しください" : "繋げてください"}</small>
+          </span>
+          <button
+            className="offline-btn"
+            onClick={() => {
+              if (navigator.onLine) return;
+              setRetryNote(true);
+            }}
+          >
+            再接続を確認
+          </button>
+        </div>
       )}
 
       {toast && (

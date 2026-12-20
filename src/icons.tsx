@@ -225,3 +225,46 @@ export const CameraIcon = (p: IconProps) => (
     <circle cx="12" cy="13" r="3.5" />
   </Base>
 );
+
+export const GearIcon = (p: IconProps) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+  </Base>
+);
+
+export const HelpIcon = (p: IconProps) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7V14M12 17.5h.01" />
+  </Base>
+);
+
+export const LogoutIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h11" />
+  </Base>
+);
+
+/* ブランドロゴ：背景なしで白い線。小さい表示では線を少し太くして見やすくする */
+export const LogoMark = ({ size = 32 }: { size?: number }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width={size} height={size} aria-hidden="true" focusable="false">
+    <g fill="none" stroke="#ffffff" strokeWidth={size < 60 ? 16 : 9} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M256 65 L422 161 L422 351 L256 447 L90 351 L90 161 Z" />
+      <path d="M256 65 L256 161 L339 209 L339 303 L256 351 L173 303 L173 209 L256 161" />
+      <path d="M90 161 L173 209" />
+      <path d="M422 161 L339 209" />
+      <path d="M90 351 L173 303" />
+      <path d="M422 351 L339 303" />
+      <path d="M256 161 L256 351" />
+      <path d="M173 209 L256 257 L339 209" />
+      <path d="M173 303 L256 257 L339 303" />
+    </g>
+  </svg>
+);
+
+export const WifiOffIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M2 8.8a15 15 0 0 1 4-2.6M22 8.8a15 15 0 0 0-8.6-3.5M5 12.6a10 10 0 0 1 4.3-2.4M19 12.6a10 10 0 0 0-2.7-1.7M8.5 16.4a5 5 0 0 1 7 0M12 20h.01M3 3l18 18" />
+  </Base>
+);
