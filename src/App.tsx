@@ -13,18 +13,18 @@ const initialMessages: Message[] = [
   { id: 2, role: "assistant", text: "明日の東京は晴れ。最高気温は約12℃の見込みです。" },
 ];
 
+const SUGGESTIONS = ["週末のおすすめの過ごし方", "この文章を要約して", "旅行の持ち物リスト"];
+
 function ChatView() {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [sent, setSent] = useState(false);
-  const sendBtn = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const mic = useMicrophone();
 
-  const send = () => {
-    const text = input.trim();
-    if (!text) return;
+  const send = (raw?: string) => {
+    const text = (raw ?? input).trim();
+    if (!text || thinking) return;
     setMessages((m) => [...m, { id: Date.now(), role: "user", text }]);
     setInput("");
     setThinking(true);
@@ -34,46 +34,69 @@ function ChatView() {
         ...m,
         { id: Date.now() + 1, role: "assistant", text: "（モックの返信です）" },
       ]);
-    }, 2000);
+    }, 2200);
   };
 
   return (
-    <div className="chat">
-      <header className="chat-header">
-        <ThinkingOrb state={thinking ? "searching" : "breathing"} size={20} />
-        <span>AI Chat</span>
+    <section className="chat">
+      <header className="glass topbar">
+        <div className="brand">
+          <ThinkingOrb state={thinking ? "searching" : "breathing"} size={20} theme="dark" />
+          <span>AI Chat</span>
+        </div>
+        <span className="status">{thinking ? "考え中" : "オンライン"}</span>
       </header>
 
       <main className="messages">
+        {messages.length <= 2 && !thinking && (
+          <div className="hero">
+            <ThinkingOrb state="breathing" size={64} theme="dark" />
+            <h2>今日は何を調べましょう？</h2>
+            <div className="chips">
+              {SUGGESTIONS.map((s) => (
+                <button key={s} className="glass chip" onClick={() => send(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {messages.map((m) => (
-          <div key={m.id} className={`bubble ${m.role}`}>
+          <div key={m.id} className={`bubble ${m.role} ${m.role === "assistant" ? "glass" : ""}`}>
             {m.text}
           </div>
         ))}
+
         {thinking && (
-          <div className="bubble assistant thinking">
-            <ThinkingOrb state="searching" size={20} />
-            <span>考え中…</span>
+          <div className="bubble assistant glass thinking">
+            <ThinkingOrb state="searching" size={20} theme="dark" />
+            <span>考えています…</span>
           </div>
         )}
       </main>
 
       <footer className="composer">
-        <Liquid blur={6} contrast={18} fill="#fff">
-          <Liquid.Item
-            x={open ? -54 : 0}
-            y={open ? -34 : 0}
-            transition="bouncy"
-          >
-            <button className="round-btn" onClick={() => setOpen((o) => !o)}>
-              ＋
-            </button>
-          </Liquid.Item>
-        </Liquid>
+        <div className="actions">
+          <Liquid blur={8} contrast={20} fill="#1a1a1a">
+            <Liquid.Item x={0} y={0} transition="bouncy">
+              <button className="round-btn" onClick={() => setMenuOpen((o) => !o)} aria-label="メニュー">
+                {menuOpen ? "×" : "+"}
+              </button>
+            </Liquid.Item>
+            {menuOpen && (
+              <Liquid.Item x={-58} y={0} transition="bouncy">
+                <button className="round-btn small" aria-label="画像を添付">
+                  ▣
+                </button>
+              </Liquid.Item>
+            )}
+          </Liquid>
+        </div>
 
-        <BorderBeam size="md" colorVariant="colorful" strength={0.7} active={thinking}>
-          <VoiceBeam stream={mic.stream}>
-            <div className="input-card">
+        <VoiceBeam stream={mic.stream} type="mobile" theme="dark" strength={0.8}>
+          <BorderBeam size="md" colorVariant="mono" strength={0.45} active={thinking} theme="dark">
+            <div className="input-pill glass">
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -83,58 +106,79 @@ function ChatView() {
               <button
                 className="mic"
                 onClick={mic.state === "live" ? mic.stop : mic.start}
+                aria-label="音声入力"
               >
                 {mic.state === "live" ? "■" : "🎙"}
               </button>
+              <button className="send" onClick={() => send()} disabled={!input.trim() || thinking} aria-label="送信">
+                ↑
+              </button>
             </div>
-          </VoiceBeam>
-        </BorderBeam>
-
-        <DistortionWave
-          revealed={sent}
-          source={sendBtn}
-          type="vertical"
-          palette="colorful"
-          revealedContent={<div className="receipt">送信しました ✓</div>}
-          overlay={
-            <button
-              ref={sendBtn}
-              className="send-btn"
-              onClick={() => {
-                send();
-                setSent(true);
-                setTimeout(() => setSent(false), 2400);
-              }}
-            >
-              送信
-            </button>
-          }
-          style={{ borderRadius: 16, overflow: "hidden" }}
-        >
-          <div className="send-hint">Enterまたは送信で送る</div>
-        </DistortionWave>
+          </BorderBeam>
+        </VoiceBeam>
       </footer>
-    </div>
+    </section>
   );
 }
 
 function VoiceScreen() {
   const mic = useRingMic();
+  const [sent, setSent] = useState(false);
+  const confirmBtn = useRef<HTMLButtonElement>(null);
+
   return (
-    <div className="voice">
-      <VoiceRing size={240} state={mic.state === "live" ? "listening" : "idle"} stream={mic.stream} />
-      <button onClick={mic.state === "live" ? mic.stop : mic.start}>
-        {mic.state === "live" ? "停止" : "話す"}
-      </button>
-    </div>
+    <section className="voice">
+      <DistortionWave
+        revealed={sent}
+        source={confirmBtn}
+        type="vertical"
+        palette="colorful"
+        revealedContent={
+          <div className="glass receipt">
+            <div className="check">✓</div>
+            <p>送信しました</p>
+          </div>
+        }
+        overlay={
+          <div className="overlay-bottom">
+            <button
+              ref={confirmBtn}
+              className="glass confirm"
+              onClick={() => {
+                setSent(true);
+                setTimeout(() => setSent(false), 2400);
+              }}
+            >
+              この内容で送信
+            </button>
+          </div>
+        }
+        style={{ width: "100%", borderRadius: 28, overflow: "hidden" }}
+      >
+        <div className="glass voice-card">
+          <VoiceRing
+            size={240}
+            state={mic.state === "live" ? "listening" : "idle"}
+            stream={mic.stream}
+            theme="dark"
+          />
+          <button className="pill-btn" onClick={mic.state === "live" ? mic.stop : mic.start}>
+            {mic.state === "live" ? "停止" : "話す"}
+          </button>
+        </div>
+      </DistortionWave>
+    </section>
   );
 }
 
 export default function App() {
-  const [mode, setMode] = useState<"chat" | "voice">("chat");
+  const [mode, setMode] = useState<"chat" | "voice">(() =>
+    new URLSearchParams(window.location.search).get("tab") === "voice" ? "voice" : "chat",
+  );
   return (
     <div className="app">
-      <nav className="tabs">
+      <div className="ambient" aria-hidden />
+      <nav className="glass tabs">
         <button onClick={() => setMode("chat")} className={mode === "chat" ? "on" : ""}>チャット</button>
         <button onClick={() => setMode("voice")} className={mode === "voice" ? "on" : ""}>音声</button>
       </nav>

@@ -1,21 +1,237 @@
 * { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f4f4f6; color: #111; }
-.app { max-width: 420px; height: 100vh; margin: 0 auto; display: flex; flex-direction: column; background: #fff; }
-.tabs { display: flex; gap: 8px; padding: 10px; border-bottom: 1px solid #eee; }
-.tabs button { flex: 1; padding: 8px; border: 0; border-radius: 8px; background: #f0f0f3; cursor: pointer; }
-.tabs button.on { background: #111; color: #fff; }
-.chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.chat-header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; font-weight: 600; border-bottom: 1px solid #eee; }
-.messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-.bubble { max-width: 80%; padding: 10px 14px; border-radius: 18px; line-height: 1.5; }
-.bubble.user { align-self: flex-end; background: #111; color: #fff; }
-.bubble.assistant { align-self: flex-start; background: #f0f0f3; display: flex; align-items: center; gap: 8px; }
-.composer { position: relative; padding: 12px; display: flex; align-items: flex-end; gap: 10px; border-top: 1px solid #eee; }
-.round-btn { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #111; color: #fff; font-size: 22px; cursor: pointer; }
-.input-card { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fff; border-radius: 16px; }
-.input-card input { flex: 1; border: 0; outline: none; font-size: 15px; }
-.mic, .send-btn { border: 0; border-radius: 10px; padding: 8px 12px; background: #111; color: #fff; cursor: pointer; }
-.send-hint { padding: 0 12px; font-size: 12px; color: #888; }
-.receipt { padding: 16px; background: #fff; font-weight: 600; }
-.voice { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; }
-.voice button { padding: 10px 24px; border: 0; border-radius: 999px; background: #111; color: #fff; cursor: pointer; }
+
+:root {
+  --bg: #000;
+  --surface: #121212;
+  --surface-2: #1a1a1a;
+  --line: #262626;
+  --text: #ededed;
+  --muted: #8a8a8f;
+}
+
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  position: relative;
+  height: 100dvh;
+  max-width: 440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+}
+
+/* 背景はほぼ黒。かすかな光だけ残す */
+.ambient {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(60% 40% at 50% 0%, rgba(255, 255, 255, 0.05), transparent 70%);
+}
+
+/* 面はほぼ不透明な暗いガラス。境界線は細く */
+.glass {
+  background: rgba(24, 24, 24, 0.72);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin: 8px auto 4px;
+  border-radius: 999px;
+  width: fit-content;
+}
+.tabs button {
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tabs button.on { background: #fff; color: #000; }
+
+/* チャット */
+.chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: transparent;
+  border-color: transparent;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.status { font-size: 12px; color: var(--muted); }
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 2px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scrollbar-width: none;
+}
+
+.hero {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  padding: 24px 6px;
+}
+.hero h2 { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.chips { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 8px; }
+.chip {
+  padding: 12px 16px;
+  border-radius: 14px;
+  color: #cfcfd3;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.bubble {
+  max-width: 84%;
+  padding: 10px 15px;
+  border-radius: 18px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.bubble.user {
+  align-self: flex-end;
+  background: #262626;
+  color: var(--text);
+}
+.bubble.assistant { align-self: flex-start; padding-left: 4px; background: transparent; border: 0; }
+.bubble.thinking { display: flex; align-items: center; gap: 10px; color: var(--muted); padding-left: 4px; background: transparent; border: 0; }
+
+/* 入力エリア（画面下の大きな角丸バー） */
+.composer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 12px;
+}
+.actions { flex: 0 0 auto; }
+
+.round-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 20px;
+  cursor: pointer;
+}
+.round-btn.small { font-size: 15px; }
+
+.input-pill {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 5px 5px 16px;
+  border-radius: 999px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.input-pill input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+}
+.input-pill input::placeholder { color: #6b6b70; }
+.mic, .send {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.mic { background: transparent; color: var(--muted); }
+.send { background: #fff; color: #000; font-weight: 700; }
+.send:disabled { background: #2a2a2a; color: #555; cursor: default; }
+
+/* 音声 */
+.voice { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; padding: 12px 0; }
+.voice-card {
+  border-radius: 28px;
+  padding: 28px 16px 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+.pill-btn {
+  padding: 12px 26px;
+  border-radius: 999px;
+  background: #fff;
+  color: #000;
+  border: 0;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.confirm {
+  width: 100%;
+  padding: 13px 28px;
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--surface-2);
+}
+.overlay-bottom { position: absolute; left: 0; right: 0; bottom: 18px; padding: 0 18px; }
+.receipt {
+  border-radius: 28px;
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.check {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  background: #fff;
+  color: #000;
+}
+.receipt p { margin: 0; font-size: 16px; }
