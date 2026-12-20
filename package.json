@@ -14,8 +14,6 @@
   "dependencies": {
     "@vitejs/plugin-react": "^4.7.0",
     "border-beam": "^1.4.1",
-    "distortion-waves": "^0.1.0",
-    "liquid-gooey": "^0.2.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "thinking-orbs": "^0.3.2",
