@@ -25,6 +25,7 @@ type VoicePhase = "idle" | "listening" | "thinking" | "speaking";
 type Anchor = { x: number; y: number; above: boolean };
 type MenuItem = { label: string; Icon: typeof I.CopyIcon; fn: () => void; danger?: boolean };
 type MenuState = { msg: Msg; x: number; y: number };
+type View = "chat" | "automation" | "library" | "projects" | "bots" | "settings" | "usage" | "help";
 type Handlers = {
   onSend: (t: string) => void;
   onVoice: () => void;
@@ -36,12 +37,25 @@ type Handlers = {
   onRegen: (id: number) => void;
 };
 
-const NAV = [
-  { label: "自動化", Icon: I.AutomationIcon },
-  { label: "ライブラリ", Icon: I.LibraryIcon },
-  { label: "プロジェクト", Icon: I.FolderIcon },
-  { label: "Bot", Icon: I.BotIcon },
+const NAV: { label: string; Icon: typeof I.AutomationIcon; view: View }[] = [
+  { label: "自動化", Icon: I.AutomationIcon, view: "automation" },
+  { label: "ライブラリ", Icon: I.LibraryIcon, view: "library" },
+  { label: "プロジェクト", Icon: I.FolderIcon, view: "projects" },
+  { label: "Bot", Icon: I.BotIcon, view: "bots" },
 ];
+
+const VIEW_TITLE: Record<Exclude<View, "chat">, string> = {
+  automation: "自動化",
+  library: "ライブラリ",
+  projects: "プロジェクト",
+  bots: "Bot",
+  settings: "設定",
+  usage: "使用状況",
+  help: "ヘルプ",
+};
+
+/* ThinkingOrb の状態名はここでまとめて管理する */
+const ORB_STATE = { searching: "searching", breathing: "breathing" } as const;
 
 const SUGGESTIONS = ["週末のおすすめの過ごし方", "この文章を要約して", "旅行の持ち物リスト"];
 
@@ -52,9 +66,9 @@ const MODELS = [
 ];
 
 const ATTACH_ITEMS = [
-  { label: "写真を追加", Icon: I.ImageIcon },
-  { label: "ファイルを追加", Icon: I.FileIcon },
-  { label: "カメラで撮影", Icon: I.CameraIcon },
+  { label: "写真を追加", desc: "画像を読み取って質問できます", Icon: I.ImageIcon, tone: "blue" },
+  { label: "ファイルを追加", desc: "PDF やドキュメントを読み込みます", Icon: I.FileIcon, tone: "violet" },
+  { label: "カメラで撮影", desc: "その場で撮った写真を使います", Icon: I.CameraIcon, tone: "amber" },
 ];
 
 const VOICE_TURNS = [
@@ -307,55 +321,69 @@ function Popover({
   );
 }
 
-/* アカウントのモーダル */
-function AccountModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { present, leaving } = usePresence(open, 260);
-  if (!present) return null;
-  return createPortal(
-    <div className={`modal-root ${leaving ? "leaving" : ""}`}>
-      <div className="modal-backdrop" onClick={onClose} />
-      <div className="modal" role="dialog" aria-modal="true" aria-label="アカウント">
-        <div className="modal-head">
-          <div className="acct-avatar">ユ</div>
-          <div className="acct-id">
-            <b>ユーザー</b>
-            <small>user@example.com</small>
-          </div>
-          <button className="circle-btn sm" onClick={onClose} aria-label="閉じる">
-            <I.CloseIcon size={16} />
-          </button>
+/* アカウントのプルダウン（アバターの上に開く） */
+function AccountPop({
+  open,
+  anchor,
+  onClose,
+  onView,
+}: {
+  open: boolean;
+  anchor: Anchor;
+  onClose: () => void;
+  onView: (v: View) => void;
+}) {
+  const rows: { label: string; Icon: typeof I.GearIcon; view: View }[] = [
+    { label: "設定", Icon: I.GearIcon, view: "settings" },
+    { label: "使用状況", Icon: I.BoltIcon, view: "usage" },
+    { label: "ヘルプ", Icon: I.HelpIcon, view: "help" },
+  ];
+  return (
+    <Popover open={open} anchor={anchor} width={268} onClose={onClose} className="acct-pop">
+      <div className="acct-head">
+        <div className="acct-avatar">ユ</div>
+        <div className="acct-id">
+          <b>ユーザー</b>
+          <small>user@example.com</small>
         </div>
+      </div>
 
-        <div className="plan">
-          <div className="plan-text">
-            <b>無料プラン</b>
-            <small>基本機能をご利用中です</small>
-          </div>
-          <button className="pill-btn sm">アップグレード</button>
+      <div className="plan">
+        <div className="plan-text">
+          <b>無料プラン</b>
+          <small>基本機能をご利用中です</small>
         </div>
-
-        <div className="acct-list">
-          <button className="acct-row" onClick={onClose}>
-            <I.GearIcon size={17} />
-            <span>設定</span>
-          </button>
-          <button className="acct-row" onClick={onClose}>
-            <I.BoltIcon size={17} />
-            <span>使用状況</span>
-          </button>
-          <button className="acct-row" onClick={onClose}>
-            <I.HelpIcon size={17} />
-            <span>ヘルプ</span>
-          </button>
-        </div>
-
-        <button className="acct-row danger" onClick={onClose}>
-          <I.LogoutIcon size={17} />
-          <span>ログアウト</span>
+        <button className="pill-btn sm" onClick={onClose}>
+          アップグレード
         </button>
       </div>
-    </div>,
-    document.body,
+
+      {rows.map(({ label, Icon, view }) => (
+        <button
+          key={label}
+          className="pop-item"
+          role="menuitem"
+          onClick={() => {
+            onView(view);
+            onClose();
+          }}
+        >
+          <span className="pop-icon">
+            <Icon size={16} />
+          </span>
+          <span>{label}</span>
+        </button>
+      ))}
+
+      <div className="pop-sep" />
+
+      <button className="pop-item danger" role="menuitem" onClick={onClose}>
+        <span className="pop-icon">
+          <I.LogoutIcon size={16} />
+        </span>
+        <span>ログアウト</span>
+      </button>
+    </Popover>
   );
 }
 
@@ -509,7 +537,7 @@ function Hero({ onPick }: { onPick: (s: string) => void }) {
   return (
     <div className="hero">
       <div className="hero-logo">
-        <I.LogoMark size={96} />
+        <I.LogoMark size={115} />
       </div>
       <h2>今日は何を調べましょう？</h2>
       <p className="hero-sub">テキストでも音声でも、気軽に話しかけてください。</p>
@@ -535,20 +563,35 @@ function Sidebar({
   onToggleSearch,
   query,
   onQuery,
-  onAccount,
+  chats,
+  activeId,
+  onSelectChat,
+  onOpenResult,
   onNew,
   onToggle,
+  view,
+  onView,
 }: {
   open: boolean;
   searchOpen: boolean;
   onToggleSearch: () => void;
   query: string;
   onQuery: (q: string) => void;
-  onAccount: () => void;
+  chats: Chat[];
+  activeId: number;
+  onSelectChat: (id: number) => void;
+  onOpenResult: (chatId: number, msgId: number | null) => void;
   onNew: () => void;
   onToggle: () => void;
+  view: View;
+  onView: (v: View) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const avatarRef = useRef<HTMLButtonElement>(null);
+  const morphTimer = useRef<number | null>(null);
+  const [morph, setMorph] = useState(false);
+  const [acctOpen, setAcctOpen] = useState(false);
+  const [acctAnchor, setAcctAnchor] = useState<Anchor>({ x: 0, y: 0, above: true });
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -556,23 +599,45 @@ function Sidebar({
     return () => window.clearTimeout(t);
   }, [searchOpen]);
 
+  useEffect(() => {
+    return () => {
+      if (morphTimer.current) window.clearTimeout(morphTimer.current);
+    };
+  }, []);
+
   const tab = open ? 0 : -1;
 
+  // ロゴを押すと開閉し、その間ロゴが矢印に変わってから戻る
+  const onLogo = () => {
+    setMorph(true);
+    if (morphTimer.current) window.clearTimeout(morphTimer.current);
+    morphTimer.current = window.setTimeout(() => setMorph(false), 650);
+    onToggle();
+  };
+
+  const openAccount = () => {
+    const r = avatarRef.current?.getBoundingClientRect();
+    if (r) setAcctAnchor({ x: r.left, y: r.top, above: true });
+    setAcctOpen((o) => !o);
+  };
+
   return (
-    <aside
-      className="sidebar"
-      aria-hidden={!open}
-      onClick={(e) => {
-        // PCではサイドバーの何もない場所を押すと開閉する（ボタン・入力欄は除く）
-        if (!isDesktop()) return;
-        if ((e.target as HTMLElement).closest("button, input, .search-morph")) return;
-        onToggle();
-      }}
-    >
+    <aside className="sidebar" aria-hidden={!open}>
       <div className="brand">
-        <span className="logo-tile">
-          <I.LogoMark size={36} />
-        </span>
+        <button
+          className={`logo-tile logo-btn ${morph ? "morph" : ""} ${open ? "" : "closed"}`}
+          onClick={onLogo}
+          aria-label={open ? "サイドバーを閉じる" : "サイドバーを開く"}
+          aria-expanded={open}
+          title={open ? "サイドバーを閉じる" : "サイドバーを開く"}
+        >
+          <span className="logo-face">
+            <I.LogoMark size={36} />
+          </span>
+          <span className="logo-arrow" aria-hidden="true">
+            <I.ChevronLeftIcon size={22} />
+          </span>
+        </button>
       </div>
 
       <div className="side-top">
@@ -613,25 +678,51 @@ function Sidebar({
         </div>
       </div>
 
-      <nav className="side-nav">
-        {NAV.map(({ label, Icon }, i) => (
-          <button key={label} className="nav-item" title={label} style={{ "--i": i } as CSSProperties} tabIndex={tab}>
-            <Icon size={20} />
-            <span className="label">{label}</span>
-          </button>
-        ))}
-      </nav>
+      <div className="side-mid">
+        {searchOpen ? (
+          <SearchResults q={query} chats={chats} onOpen={onOpenResult} />
+        ) : (
+          <>
+            <nav className="side-nav">
+              {NAV.map(({ label, Icon, view: nv }, i) => (
+                <button
+                  key={label}
+                  className={`nav-item ${view === nv ? "active" : ""}`}
+                  title={label}
+                  style={{ "--i": i } as CSSProperties}
+                  tabIndex={tab}
+                  onClick={() => onView(nv)}
+                >
+                  <Icon size={20} />
+                  <span className="label">{label}</span>
+                </button>
+              ))}
+            </nav>
 
-      <div className="premium" style={{ "--i": 4 } as CSSProperties}>
-        <I.SparkIcon size={20} />
-        <div className="premium-text label">
-          <b>33%オフで Premium</b>
-          <small>新機能への早期アクセス</small>
-        </div>
+            <div className="side-history">
+              <div className="recent-label">最近のチャット</div>
+              <ul className="recent">
+                {chats.map((c, i) => (
+                  <li key={c.id}>
+                    <button
+                      className={`recent-item ${c.id === activeId ? "active" : ""}`}
+                      style={{ "--i": i } as CSSProperties}
+                      onClick={() => onSelectChat(c.id)}
+                      tabIndex={tab}
+                      title={c.title}
+                    >
+                      <span className="recent-title">{c.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="side-foot">
-        <button className="avatar" aria-label="アカウント" onClick={onAccount} tabIndex={tab}>
+        <button ref={avatarRef} className="avatar" aria-label="アカウント" aria-expanded={acctOpen} onClick={openAccount} tabIndex={tab}>
           <I.UserIcon size={20} />
         </button>
         <button className="new-chat" onClick={onNew} tabIndex={tab} title="新しいチャット">
@@ -639,6 +730,8 @@ function Sidebar({
           <span className="label">新しいチャット</span>
         </button>
       </div>
+
+      <AccountPop open={acctOpen} anchor={acctAnchor} onClose={() => setAcctOpen(false)} onView={onView} />
     </aside>
   );
 }
@@ -781,13 +874,17 @@ function Composer({
         </BorderBeam>
       </VoiceBeam>
 
-      <Popover open={plusOpen} anchor={plusAnchor} width={212} onClose={() => setPlusOpen(false)} className="menu-pop">
-        {ATTACH_ITEMS.map(({ label, Icon }) => (
-          <button key={label} className="pop-item" role="menuitem" onClick={() => setPlusOpen(false)}>
-            <span className="pop-icon">
-              <Icon size={17} />
+      <Popover open={plusOpen} anchor={plusAnchor} width={276} onClose={() => setPlusOpen(false)} className="menu-pop plus-pop">
+        <div className="pop-title">添付</div>
+        {ATTACH_ITEMS.map(({ label, desc, Icon, tone }) => (
+          <button key={label} className="pop-item rich" role="menuitem" onClick={() => setPlusOpen(false)}>
+            <span className={`pop-icon tone-${tone}`}>
+              <Icon size={18} />
             </span>
-            <span>{label}</span>
+            <span className="pop-text">
+              <b>{label}</b>
+              <small>{desc}</small>
+            </span>
           </button>
         ))}
       </Popover>
@@ -949,7 +1046,7 @@ function ChatScreen({
 
         {thinking && (
           <div className="msg thinking-row">
-            <ThinkingOrb state="searching" size={20} theme="dark" />
+            <ThinkingOrb state={ORB_STATE.searching} size={20} theme="dark" />
             <span>考えています</span>
             <span className="dots" aria-hidden="true">
               <i />
@@ -1066,7 +1163,7 @@ function VoiceSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
         >
           {phase === "thinking" || phase === "speaking" ? (
             <span className="orb-scale">
-              <ThinkingOrb state={phase === "thinking" ? "searching" : "breathing"} size={64} theme="dark" />
+              <ThinkingOrb state={phase === "thinking" ? ORB_STATE.searching : ORB_STATE.breathing} size={64} theme="dark" />
             </span>
           ) : (
             <VoiceRing size={150} state={phase === "listening" ? "listening" : "idle"} stream={mic.stream} theme="dark" />
@@ -1084,18 +1181,400 @@ function VoiceSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 }
 
 /* ==========================================================
+   v11：ライブラリ・プロジェクト・Bot・自動化・設定などの画面
+   ========================================================== */
+
+const AUTOMATIONS = [
+  { id: 1, name: "毎朝の天気チェック", desc: "毎朝7時に、その日の天気を通知します" },
+  { id: 2, name: "ニュースの要約", desc: "平日8時に、気になる話題を3件まとめます" },
+  { id: 3, name: "週末の振り返り", desc: "毎週金曜17時に、今週のメモを整理します" },
+];
+
+const LIBRARY = [
+  { id: 1, kind: "文書", title: "旅行の持ち物リスト", date: "12/18" },
+  { id: 2, kind: "コード", title: "APIキーの保存方法", date: "12/16" },
+  { id: 3, kind: "メモ", title: "週末の過ごし方", date: "12/10" },
+  { id: 4, kind: "文書", title: "引っ越しの手続きメモ", date: "11/28" },
+  { id: 5, kind: "画像", title: "部屋のレイアウト案", date: "11/20" },
+];
+const LIB_KINDS = ["すべて", "文書", "コード", "メモ", "画像"];
+const KIND_ICON: Record<string, typeof I.FileIcon> = {
+  文書: I.FileIcon,
+  コード: I.CodeIcon,
+  メモ: I.BulbIcon,
+  画像: I.ImageIcon,
+};
+
+const PROJECTS = [
+  { id: 1, name: "引っ越し準備", desc: "物件探しと手続きのまとめ", chats: 8, updated: "今日" },
+  { id: 2, name: "英語学習", desc: "毎日の表現と復習メモ", chats: 23, updated: "昨日" },
+  { id: 3, name: "家庭菜園", desc: "育てている野菜の記録", chats: 5, updated: "12/15" },
+];
+
+const BOTS = [
+  { id: 1, name: "旅行アシスタント", desc: "旅程づくりや移動手段の相談に", tag: "旅行" },
+  { id: 2, name: "文章校正", desc: "メールや文書の言い回しを整えます", tag: "仕事" },
+  { id: 3, name: "レシピ提案", desc: "冷蔵庫の材料から献立を考えます", tag: "料理" },
+];
+
+const FAQ = [
+  { q: "チャットを削除するには？", a: "メッセージを長押し（PCは右クリック）して、削除を選んでください。" },
+  { q: "音声チャットの使い方は？", a: "入力欄の「話す」を押すと、音声で会話できます。「テキストに戻る」で元に戻せます。" },
+  { q: "プランを変更するには？", a: "左下のアカウントを開き、「アップグレード」から変更できます。" },
+  { q: "回答が途中で止まるときは？", a: "ネットの接続を確認してから、回答の下の再生成ボタンを押してください。" },
+];
+
+function PageShell({ title, desc, action, children }: { title: string; desc: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="page-scroll">
+      <div className="page-inner">
+        <div className="page-head">
+          <div className="page-head-text">
+            <h2>{title}</h2>
+            <p>{desc}</p>
+          </div>
+          {action}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button role="switch" aria-checked={on} aria-label={label} className={`switch ${on ? "on" : ""}`} onClick={() => onChange(!on)}>
+      <span className="knob" />
+    </button>
+  );
+}
+
+function SetGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="set-group">
+      <h3>{title}</h3>
+      <div className="set-card">{children}</div>
+    </section>
+  );
+}
+
+function SetRow({
+  label,
+  desc,
+  value,
+  right,
+  onClick,
+  danger,
+  Icon,
+}: {
+  label: string;
+  desc?: string;
+  value?: string;
+  right?: ReactNode;
+  onClick?: () => void;
+  danger?: boolean;
+  Icon?: typeof I.GearIcon;
+}) {
+  const inner = (
+    <>
+      {Icon && (
+        <span className="row-icon">
+          <Icon size={17} />
+        </span>
+      )}
+      <span className="row-text">
+        <b>{label}</b>
+        {desc && <small>{desc}</small>}
+      </span>
+      {value && <span className="row-value">{value}</span>}
+      {right}
+      {onClick && !right && <I.ChevronRightIcon size={16} className="row-chev" />}
+    </>
+  );
+  const cls = `set-row ${danger ? "danger" : ""}`;
+  return onClick ? (
+    <button className={cls} onClick={onClick}>
+      {inner}
+    </button>
+  ) : (
+    <div className={cls}>{inner}</div>
+  );
+}
+
+function AutomationPage({ flash }: { flash: (t: string) => void }) {
+  const [items, setItems] = useState(() => AUTOMATIONS.map((a) => ({ ...a, on: a.id !== 3 })));
+  return (
+    <PageShell
+      title="自動化"
+      desc="決まった時間に、Claude が自動で作業します"
+      action={
+        <button className="pill-btn sm" onClick={() => flash("自動化の作成は準備中です")}>
+          <I.PlusIcon size={15} />
+          <span>新規</span>
+        </button>
+      }
+    >
+      <div className="set-card">
+        {items.map((a, i) => (
+          <div key={a.id} className="set-row" style={{ "--i": i } as CSSProperties}>
+            <span className="row-icon">
+              <I.AutomationIcon size={17} />
+            </span>
+            <span className="row-text">
+              <b>{a.name}</b>
+              <small>{a.desc}</small>
+            </span>
+            <Switch
+              label={a.name}
+              on={a.on}
+              onChange={(v) => setItems((xs) => xs.map((x) => (x.id === a.id ? { ...x, on: v } : x)))}
+            />
+          </div>
+        ))}
+      </div>
+    </PageShell>
+  );
+}
+
+function LibraryPage() {
+  const [kind, setKind] = useState("すべて");
+  const [q, setQ] = useState("");
+  const list = LIBRARY.filter((x) => (kind === "すべて" || x.kind === kind) && x.title.includes(q.trim()));
+  return (
+    <PageShell title="ライブラリ" desc="保存したファイルや回答をまとめて見られます">
+      <label className="lib-search">
+        <I.SearchIcon size={16} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ライブラリを検索" />
+      </label>
+      <div className="tabs-row">
+        {LIB_KINDS.map((k) => (
+          <button key={k} className={`tab ${kind === k ? "on" : ""}`} onClick={() => setKind(k)}>
+            {k}
+          </button>
+        ))}
+      </div>
+      {list.length === 0 ? (
+        <p className="page-empty">該当するものがありません</p>
+      ) : (
+        <div className="card-grid">
+          {list.map((x, i) => {
+            const Icon = KIND_ICON[x.kind];
+            return (
+              <button key={x.id} className="card-item" style={{ "--i": i } as CSSProperties}>
+                <span className="tile tone-blue">
+                  <Icon size={18} />
+                </span>
+                <b>{x.title}</b>
+                <small>
+                  {x.kind} ・ {x.date}
+                </small>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </PageShell>
+  );
+}
+
+function ProjectsPage({ onNewChat, flash }: { onNewChat: () => void; flash: (t: string) => void }) {
+  return (
+    <PageShell
+      title="プロジェクト"
+      desc="テーマごとにチャットと資料をまとめます"
+      action={
+        <button className="pill-btn sm" onClick={() => flash("プロジェクトの作成は準備中です")}>
+          <I.PlusIcon size={15} />
+          <span>新規</span>
+        </button>
+      }
+    >
+      <div className="card-grid">
+        {PROJECTS.map((p, i) => (
+          <div key={p.id} className="card-item" style={{ "--i": i } as CSSProperties}>
+            <div className="card-top">
+              <span className="tile tone-violet">
+                <I.FolderIcon size={18} />
+              </span>
+              <span className="meta">{p.updated}</span>
+            </div>
+            <b>{p.name}</b>
+            <small>{p.desc}</small>
+            <div className="card-foot">
+              <span>チャット {p.chats}件</span>
+              <button className="ghost-pill sm" onClick={onNewChat}>
+                チャットを開始
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </PageShell>
+  );
+}
+
+function BotsPage({ onNewChat }: { onNewChat: () => void }) {
+  return (
+    <PageShell title="Bot" desc="目的に合わせた専用の Bot と話せます">
+      <div className="card-grid">
+        {BOTS.map((b, i) => (
+          <div key={b.id} className="card-item" style={{ "--i": i } as CSSProperties}>
+            <div className="card-top">
+              <span className="tile tone-amber">
+                <I.BotIcon size={18} />
+              </span>
+              <span className="tag">{b.tag}</span>
+            </div>
+            <b>{b.name}</b>
+            <small>{b.desc}</small>
+            <div className="card-foot">
+              <span />
+              <button className="ghost-pill sm" onClick={onNewChat}>
+                話しかける
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </PageShell>
+  );
+}
+
+function SettingsPage({ flash }: { flash: (t: string) => void }) {
+  const [voice, setVoice] = useState(true);
+  const [notifyReply, setNotifyReply] = useState(true);
+  const [notifyAuto, setNotifyAuto] = useState(false);
+  const [saveHistory, setSaveHistory] = useState(true);
+  return (
+    <PageShell title="設定" desc="表示・通知・データの設定を変更できます">
+      <SetGroup title="一般">
+        <SetRow Icon={I.GearIcon} label="言語" value="日本語" onClick={() => flash("言語の変更は準備中です")} />
+        <SetRow label="テーマ" value="ダーク" onClick={() => flash("テーマの変更は準備中です")} />
+        <SetRow label="既定のモデル" value="ファスト" onClick={() => flash("既定のモデルの変更は準備中です")} />
+      </SetGroup>
+
+      <SetGroup title="回答と音声">
+        <SetRow
+          label="回答を読み上げる"
+          desc="音声チャットで、回答を声で聞けます"
+          right={<Switch label="回答を読み上げる" on={voice} onChange={setVoice} />}
+        />
+      </SetGroup>
+
+      <SetGroup title="通知">
+        <SetRow
+          label="新しい返信の通知"
+          right={<Switch label="新しい返信の通知" on={notifyReply} onChange={setNotifyReply} />}
+        />
+        <SetRow
+          label="自動化の結果の通知"
+          right={<Switch label="自動化の結果の通知" on={notifyAuto} onChange={setNotifyAuto} />}
+        />
+      </SetGroup>
+
+      <SetGroup title="データ">
+        <SetRow
+          label="チャット履歴を保存"
+          desc="オフにすると、新しい会話は履歴に残りません"
+          right={<Switch label="チャット履歴を保存" on={saveHistory} onChange={setSaveHistory} />}
+        />
+        <SetRow label="すべての履歴を削除" danger onClick={() => flash("履歴を削除しました（モック）")} />
+      </SetGroup>
+    </PageShell>
+  );
+}
+
+function UsagePage() {
+  return (
+    <PageShell title="使用状況" desc="今月の利用量と、プランの上限">
+      <div className="meter-card">
+        <div className="meter-top">
+          <b>無料プラン</b>
+          <span>62%</span>
+        </div>
+        <div className="meter">
+          <span style={{ width: "62%" }} />
+        </div>
+        <small>今月の上限のうち 62% を使っています。1月1日にリセットされます。</small>
+      </div>
+      <div className="stat-grid">
+        {[
+          ["42", "チャット"],
+          ["1h 20m", "音声チャット"],
+          ["6", "画像の解析"],
+        ].map(([n, l]) => (
+          <div key={l} className="stat">
+            <b>{n}</b>
+            <small>{l}</small>
+          </div>
+        ))}
+      </div>
+    </PageShell>
+  );
+}
+
+function HelpPage({ flash }: { flash: (t: string) => void }) {
+  const [open, setOpen] = useState<number | null>(0);
+  return (
+    <PageShell title="ヘルプ" desc="よくある質問">
+      <div className="set-card">
+        {FAQ.map((f, i) => (
+          <div key={f.q} className="faq">
+            <button className="set-row faq-q" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>
+              <span className="row-text">
+                <b>{f.q}</b>
+              </span>
+              <I.ChevronDownIcon size={15} className={`row-chev chev ${open === i ? "rot" : ""}`} />
+            </button>
+            <div className={`collapse ${open === i ? "open" : ""}`}>
+              <div className="inner">
+                <p className="faq-a">{f.a}</p>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="set-group" style={{ marginTop: 18 }}>
+        <div className="set-card">
+          <SetRow label="お問い合わせ" desc="解決しないときは、こちらから" onClick={() => flash("お問い合わせフォームは準備中です")} />
+        </div>
+      </div>
+    </PageShell>
+  );
+}
+
+function Pages({ view, onNewChat, flash }: { view: Exclude<View, "chat">; onNewChat: () => void; flash: (t: string) => void }) {
+  switch (view) {
+    case "automation":
+      return <AutomationPage flash={flash} />;
+    case "library":
+      return <LibraryPage />;
+    case "projects":
+      return <ProjectsPage onNewChat={onNewChat} flash={flash} />;
+    case "bots":
+      return <BotsPage onNewChat={onNewChat} />;
+    case "settings":
+      return <SettingsPage flash={flash} />;
+    case "usage":
+      return <UsagePage />;
+    case "help":
+      return <HelpPage flash={flash} />;
+  }
+}
+
+/* ==========================================================
    アプリ本体
    ========================================================== */
 
 export default function App() {
-  const [chats, setChats] = useState<Chat[]>(seedChats);
-  const [activeId, setActiveId] = useState(1);
+  const [chats, setChats] = useState<Chat[]>(() => [{ id: 0, title: "新しいチャット", messages: [] }, ...seedChats]);
+  const [activeId, setActiveId] = useState(0);
+  const [view, setView] = useState<View>("chat");
   const [sideOpen, setSideOpen] = useState(() => {
     const p = new URLSearchParams(window.location.search).get("side");
     return p === "1" || (p === null && isDesktop());
   });
   const [voiceOpen, setVoiceOpen] = useState(() => new URLSearchParams(window.location.search).get("tab") === "voice");
-  const [accountOpen, setAccountOpen] = useState(false);
   const [thinkingFor, setThinkingFor] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1112,14 +1591,12 @@ export default function App() {
   const toastTimer = useRef<number | null>(null);
   const gesture = useRef<{ x0: number; y0: number; p0: number; decided: boolean; active: boolean; p: number } | null>(null);
   const active = chats.find((c) => c.id === activeId) ?? chats[0];
-  const searchMode = searchOpen;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (!isDesktop()) setSideOpen(false);
       setVoiceOpen(false);
-      setAccountOpen(false);
       setSearchOpen(false);
       setQuery("");
     };
@@ -1137,7 +1614,7 @@ export default function App() {
   const setP = (p: number) => shellRef.current?.style.setProperty("--p", String(p));
 
   const onTouchStart = (e: TouchEvent) => {
-    if (voiceOpen || accountOpen || isDesktop()) return;
+    if (voiceOpen || isDesktop()) return;
     const target = e.target as HTMLElement;
     if (target.closest?.("textarea, input, pre, .code, .pop, .modal")) return;
     const t = e.touches[0];
@@ -1186,6 +1663,7 @@ export default function App() {
     const id = Date.now();
     setChats((cs) => [{ id, title: "新しいチャット", messages: [] }, ...cs]);
     setActiveId(id);
+    setView("chat");
     setEditingId(null);
     setFocusId(null);
   };
@@ -1308,6 +1786,7 @@ export default function App() {
 
   const openResult = (chatId: number, msgId: number | null) => {
     setActiveId(chatId);
+    setView("chat");
     setFocusId(msgId);
     setEditingId(null);
     setSearchOpen(false);
@@ -1336,7 +1815,21 @@ export default function App() {
         onToggleSearch={toggleSearch}
         query={query}
         onQuery={setQuery}
-        onAccount={() => setAccountOpen(true)}
+        chats={chats}
+        activeId={active.id}
+        onSelectChat={(id) => {
+          setActiveId(id);
+          setView("chat");
+          setFocusId(null);
+          setEditingId(null);
+          if (!isDesktop()) setSideOpen(false);
+        }}
+        onOpenResult={openResult}
+        view={view}
+        onView={(v) => {
+          setView(v);
+          if (!isDesktop()) setSideOpen(false);
+        }}
         onToggle={() => setSideOpen((o) => !o)}
         onNew={() => {
           newChat();
@@ -1350,17 +1843,15 @@ export default function App() {
           <button className="circle-btn menu-btn" onClick={() => setSideOpen((o) => !o)} aria-label="サイドバーを開閉">
             <I.MenuIcon size={19} />
           </button>
-          <div className="title" key={searchMode ? "search" : active.title}>
-            {searchMode ? "検索" : active.title}
+          <div className="title" key={view === "chat" ? active.title : view}>
+            {view === "chat" ? active.title : VIEW_TITLE[view]}
           </div>
           <button className="circle-btn" onClick={newChat} aria-label="新しいチャット">
             <I.ComposeIcon size={18} />
           </button>
         </header>
 
-        {searchMode ? (
-          <SearchResults q={query} chats={chats} onOpen={openResult} />
-        ) : (
+        {view === "chat" ? (
           <ChatScreen
             chat={active}
             thinking={thinkingFor === active.id}
@@ -1369,12 +1860,12 @@ export default function App() {
             offline={!online}
             h={handlers}
           />
+        ) : (
+          <Pages view={view} onNewChat={newChat} flash={flash} />
         )}
       </main>
 
       <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
-
-      <AccountModal open={accountOpen} onClose={() => setAccountOpen(false)} />
 
       {menu && (
         <Popover

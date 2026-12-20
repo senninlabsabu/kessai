@@ -268,3 +268,9 @@ export const WifiOffIcon = (p: IconProps) => (
     <path d="M2 8.8a15 15 0 0 1 4-2.6M22 8.8a15 15 0 0 0-8.6-3.5M5 12.6a10 10 0 0 1 4.3-2.4M19 12.6a10 10 0 0 0-2.7-1.7M8.5 16.4a5 5 0 0 1 7 0M12 20h.01M3 3l18 18" />
   </Base>
 );
+
+export const ChevronLeftIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M15 6l-6 6 6 6" />
+  </Base>
+);
