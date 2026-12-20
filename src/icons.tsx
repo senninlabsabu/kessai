@@ -274,3 +274,18 @@ export const ChevronLeftIcon = (p: IconProps) => (
     <path d="M15 6l-6 6 6 6" />
   </Base>
 );
+
+export const MoreIcon = ({ size = 20, ...rest }: IconProps) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" focusable="false" {...rest}>
+    <circle cx="5" cy="12" r="1.8" />
+    <circle cx="12" cy="12" r="1.8" />
+    <circle cx="19" cy="12" r="1.8" />
+  </svg>
+);
+
+export const ReplyIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M9 7L4 12l5 5" />
+    <path d="M4 12h10a6 6 0 0 1 6 6" />
+  </Base>
+);

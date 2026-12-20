@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -8,6 +10,7 @@ import {
   type PointerEvent as RPointerEvent,
   type ReactNode,
   type TouchEvent,
+  type WheelEvent as RWheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { ThinkingOrb } from "thinking-orbs";
@@ -19,15 +22,29 @@ import * as I from "./icons";
 /* ==========================================================
    型・定数
    ========================================================== */
-type Msg = { id: number; role: "user" | "assistant"; text: string; seconds?: number; animate?: boolean };
-type Chat = { id: number; title: string; messages: Msg[] };
+type Att = { id: number; name: string; kind: "image" | "file"; url?: string };
+type ReplyRef = { id: number; role: "user" | "assistant"; text: string };
+type Tip = { text: string; id: number; role: "user" | "assistant"; x: number; y: number };
+type Msg = {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  seconds?: number;
+  animate?: boolean;
+  atts?: Att[];
+  reply?: ReplyRef;
+};
+type Chat = { id: number; title: string; messages: Msg[]; projectId?: number | null };
+type Project = { id: number; name: string; desc: string };
+type Automation = { id: number; name: string; desc: string; on: boolean };
+type Plan = "free" | "plus" | "pro";
+type View = "chat" | "automation" | "library" | "projects" | "bots" | "plans" | "settings" | "usage" | "help";
 type VoicePhase = "idle" | "listening" | "thinking" | "speaking";
 type Anchor = { x: number; y: number; above: boolean };
 type MenuItem = { label: string; Icon: typeof I.CopyIcon; fn: () => void; danger?: boolean };
 type MenuState = { msg: Msg; x: number; y: number };
-type View = "chat" | "automation" | "library" | "projects" | "bots" | "settings" | "usage" | "help";
 type Handlers = {
-  onSend: (t: string) => void;
+  onSend: (t: string, atts?: Att[]) => void;
   onVoice: () => void;
   onMenu: (m: Msg, x: number, y: number) => void;
   onSaveEdit: (id: number, t: string) => void;
@@ -35,6 +52,8 @@ type Handlers = {
   onCopy: (t: string) => void;
   onShare: (t: string) => void;
   onRegen: (id: number) => void;
+  replyTo: ReplyRef | null;
+  onClearReply: () => void;
 };
 
 const NAV: { label: string; Icon: typeof I.AutomationIcon; view: View }[] = [
@@ -49,6 +68,7 @@ const VIEW_TITLE: Record<Exclude<View, "chat">, string> = {
   library: "ライブラリ",
   projects: "プロジェクト",
   bots: "Bot",
+  plans: "プラン",
   settings: "設定",
   usage: "使用状況",
   help: "ヘルプ",
@@ -65,10 +85,10 @@ const MODELS = [
   { label: "Pro", desc: "高度な推論を行います" },
 ];
 
-const ATTACH_ITEMS = [
-  { label: "写真を追加", desc: "画像を読み取って質問できます", Icon: I.ImageIcon, tone: "blue" },
-  { label: "ファイルを追加", desc: "PDF やドキュメントを読み込みます", Icon: I.FileIcon, tone: "violet" },
-  { label: "カメラで撮影", desc: "その場で撮った写真を使います", Icon: I.CameraIcon, tone: "amber" },
+const ATTACH_ITEMS: { label: string; desc: string; Icon: typeof I.ImageIcon; tone: string; pick: "photo" | "file" | "camera" }[] = [
+  { label: "写真を追加", desc: "画像を選んで添付できます", Icon: I.ImageIcon, tone: "blue", pick: "photo" },
+  { label: "ファイルを追加", desc: "PDF やドキュメントを添付します", Icon: I.FileIcon, tone: "violet", pick: "file" },
+  { label: "カメラで撮影", desc: "その場で撮った写真を添付します", Icon: I.CameraIcon, tone: "amber", pick: "camera" },
 ];
 
 const VOICE_TURNS = [
@@ -219,42 +239,59 @@ function Typewriter({ text, speed = 22, onDone }: { text: string; speed?: number
   );
 }
 
-/* 長押し（スマホ）と右クリック（PC）を同じ処理にまとめる */
-function useLongPress(onLong: (x: number, y: number) => void, ms = 420) {
-  const timer = useRef<number | null>(null);
+/* ダブルタップ（スマホ）・ダブルクリック（PC）・右クリックで、メッセージのメニューを開く */
+function useDoubleTap(onDouble: (x: number, y: number) => void) {
+  const last = useRef<{ t: number; x: number; y: number } | null>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
-  const fired = useRef(false);
-  const clear = () => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = null;
-  };
+  const moved = useRef(false);
   return {
     onPointerDown: (e: RPointerEvent) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
       start.current = { x: e.clientX, y: e.clientY };
-      fired.current = false;
-      clear();
-      timer.current = window.setTimeout(() => {
-        timer.current = null;
-        fired.current = true;
-        if (start.current) onLong(start.current.x, start.current.y);
-      }, ms);
+      moved.current = false;
     },
     onPointerMove: (e: RPointerEvent) => {
-      const s = start.current;
-      if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 8) clear();
+      const st = start.current;
+      if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) moved.current = true;
     },
-    onPointerUp: clear,
-    onPointerLeave: clear,
-    onPointerCancel: clear,
+    onPointerUp: (e: RPointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      // 文字をドラッグして選んだときは、メニューを開かない
+      if (moved.current) {
+        last.current = null;
+        return;
+      }
+      // ボタンやコードの中のタップは、普段どおり操作させる
+      if ((e.target as HTMLElement).closest?.("button, a, textarea, input, pre, .code")) return;
+      const now = Date.now();
+      const prev = last.current;
+      if (prev && now - prev.t < 320 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 40) {
+        last.current = null;
+        onDouble(e.clientX, e.clientY);
+      } else {
+        last.current = { t: now, x: e.clientX, y: e.clientY };
+      }
+    },
     onContextMenu: (e: RMouseEvent) => {
       e.preventDefault();
-      clear();
-      if (!fired.current) onLong(e.clientX, e.clientY);
-      fired.current = false;
+      onDouble(e.clientX, e.clientY);
     },
   };
 }
+
+/* 返信元の発言へ移動して、少しだけ光らせる */
+function jumpTo(id: number) {
+  const el = document.querySelector<HTMLElement>(`.messages [data-mid="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.classList.add("flash");
+  window.setTimeout(() => el.classList.remove("flash"), 1500);
+}
+
+/* メニューを開くとき、ダブルクリックで選んだ単語の選択は解除する */
+const openMenuFor = (h: Handlers, m: Msg, x: number, y: number) => {
+  window.getSelection()?.removeAllRanges();
+  h.onMenu(m, x, y);
+};
 
 /* ドロップダウン：body直下に描画し、開閉どちらもアニメーションする */
 function Popover({
@@ -327,11 +364,15 @@ function AccountPop({
   anchor,
   onClose,
   onView,
+  plan,
+  onLogout,
 }: {
   open: boolean;
   anchor: Anchor;
   onClose: () => void;
   onView: (v: View) => void;
+  plan: Plan;
+  onLogout: () => void;
 }) {
   const rows: { label: string; Icon: typeof I.GearIcon; view: View }[] = [
     { label: "設定", Icon: I.GearIcon, view: "settings" },
@@ -350,11 +391,17 @@ function AccountPop({
 
       <div className="plan">
         <div className="plan-text">
-          <b>無料プラン</b>
-          <small>基本機能をご利用中です</small>
+          <b>{PLAN_LABEL[plan]}</b>
+          <small>{plan === "free" ? "基本機能をご利用中です" : "すべての機能をご利用中です"}</small>
         </div>
-        <button className="pill-btn sm" onClick={onClose}>
-          アップグレード
+        <button
+          className="pill-btn sm"
+          onClick={() => {
+            onView("plans");
+            onClose();
+          }}
+        >
+          {plan === "pro" ? "プランを管理" : "アップグレード"}
         </button>
       </div>
 
@@ -377,7 +424,14 @@ function AccountPop({
 
       <div className="pop-sep" />
 
-      <button className="pop-item danger" role="menuitem" onClick={onClose}>
+      <button
+        className="pop-item danger"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onLogout();
+        }}
+      >
         <span className="pop-icon">
           <I.LogoutIcon size={16} />
         </span>
@@ -435,7 +489,7 @@ function Formatted({ text }: { text: string }) {
 
 function UserMessage({ m, editing, h }: { m: Msg; editing: boolean; h: Handlers }) {
   const [draft, setDraft] = useState(m.text);
-  const lp = useLongPress((x, y) => h.onMenu(m, x, y));
+  const dt = useDoubleTap((x, y) => openMenuFor(h, m, x, y));
 
   useEffect(() => {
     if (editing) setDraft(m.text);
@@ -467,7 +521,14 @@ function UserMessage({ m, editing, h }: { m: Msg; editing: boolean; h: Handlers 
   }
 
   return (
-    <div className="msg user" data-mid={m.id} {...lp}>
+    <div className="msg user" data-mid={m.id} {...dt}>
+      {m.reply && (
+        <button className="msg-quote" onClick={() => jumpTo(m.reply!.id)}>
+          <b>{m.reply.role === "user" ? "あなたのメッセージ" : "アシスタントの回答"}</b>
+          <span>{m.reply.text}</span>
+        </button>
+      )}
+      {m.atts && m.atts.length > 0 && <AttGrid atts={m.atts} />}
       {m.text}
     </div>
   );
@@ -478,10 +539,10 @@ function AssistantMessage({ m, h }: { m: Msg; h: Handlers }) {
   const typing = !!m.animate && !m.text.includes("```");
   const [done, setDone] = useState(!typing);
   const [vote, setVote] = useState<null | "up" | "down">(null);
-  const lp = useLongPress((x, y) => h.onMenu(m, x, y));
+  const dt = useDoubleTap((x, y) => openMenuFor(h, m, x, y));
 
   return (
-    <div className="msg assistant" data-mid={m.id} {...lp}>
+    <div className="msg assistant" data-mid={m.id} {...dt}>
       {m.seconds !== undefined && (
         <>
           <button className="thought" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
@@ -557,6 +618,99 @@ function Hero({ onPick }: { onPick: (s: string) => void }) {
    サイドバー（PCは縮小表示・スマホはスライド）
    ========================================================== */
 
+function RecentRow({
+  chat,
+  i,
+  active,
+  menuOn,
+  renaming,
+  tab,
+  onSelect,
+  onMore,
+  onRename,
+}: {
+  chat: Chat;
+  i: number;
+  active: boolean;
+  menuOn: boolean;
+  renaming: boolean;
+  tab: number;
+  onSelect: (id: number) => void;
+  onMore: (chat: Chat, r: DOMRect) => void;
+  onRename: (id: number, title: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(chat.title);
+  const done = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!renaming) return;
+    done.current = false;
+    setDraft(chat.title);
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 40);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renaming]);
+
+  const commit = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onRename(chat.id, value);
+  };
+
+  if (renaming) {
+    return (
+      <li className="recent-row">
+        <input
+          ref={inputRef}
+          className="recent-rename"
+          value={draft}
+          maxLength={40}
+          aria-label="チャット名"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") commit(draft.trim() || chat.title);
+            if (e.key === "Escape") commit(null);
+          }}
+          onBlur={() => commit(draft.trim() || chat.title)}
+        />
+      </li>
+    );
+  }
+
+  return (
+    <li className={`recent-row ${menuOn ? "menu-on" : ""}`}>
+      <button
+        className={`recent-item ${active ? "active" : ""}`}
+        style={{ "--i": i } as CSSProperties}
+        onClick={() => onSelect(chat.id)}
+        tabIndex={tab}
+        title={chat.title}
+      >
+        <span className="recent-title">{chat.title}</span>
+      </button>
+      <button
+        ref={moreRef}
+        className="recent-more"
+        aria-label="チャットのメニュー"
+        tabIndex={tab}
+        onClick={() => {
+          if (moreRef.current) onMore(chat, moreRef.current.getBoundingClientRect());
+        }}
+      >
+        <I.MoreIcon size={16} />
+      </button>
+    </li>
+  );
+}
+
+type MenuTarget = { chat: Chat; anchor: Anchor; step: "root" | "move" };
+
 function Sidebar({
   open,
   searchOpen,
@@ -571,6 +725,14 @@ function Sidebar({
   onToggle,
   view,
   onView,
+  projects,
+  renamingId,
+  onStartRename,
+  onRename,
+  onMoveChat,
+  onDeleteChat,
+  plan,
+  onLogout,
 }: {
   open: boolean;
   searchOpen: boolean;
@@ -585,6 +747,14 @@ function Sidebar({
   onToggle: () => void;
   view: View;
   onView: (v: View) => void;
+  projects: Project[];
+  renamingId: number | null;
+  onStartRename: (id: number) => void;
+  onRename: (id: number, title: string | null) => void;
+  onMoveChat: (id: number, projectId: number | null) => void;
+  onDeleteChat: (id: number) => void;
+  plan: Plan;
+  onLogout: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const avatarRef = useRef<HTMLButtonElement>(null);
@@ -592,6 +762,8 @@ function Sidebar({
   const [morph, setMorph] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
   const [acctAnchor, setAcctAnchor] = useState<Anchor>({ x: 0, y: 0, above: true });
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -621,8 +793,23 @@ function Sidebar({
     setAcctOpen((o) => !o);
   };
 
+  const openMore = (chat: Chat, r: DOMRect) => {
+    setMenu({ chat, anchor: { x: r.right - 220, y: r.bottom + 6, above: false }, step: "root" });
+    setMenuOpen(true);
+  };
+
   return (
-    <aside className="sidebar" aria-hidden={!open}>
+    <aside
+      className="sidebar"
+      aria-hidden={!open}
+      onClick={(e) => {
+        // PCでは、サイドバーの何もない場所をタップしても開閉する
+        if (!isDesktop()) return;
+        const t = e.target as HTMLElement;
+        if (t.closest("button, input, textarea, .pop, .pop-backdrop, .modal-root, .search-morph, .results")) return;
+        onToggle();
+      }}
+    >
       <div className="brand">
         <button
           className={`logo-tile logo-btn ${morph ? "morph" : ""} ${open ? "" : "closed"}`}
@@ -703,17 +890,18 @@ function Sidebar({
               <div className="recent-label">最近のチャット</div>
               <ul className="recent">
                 {chats.map((c, i) => (
-                  <li key={c.id}>
-                    <button
-                      className={`recent-item ${c.id === activeId ? "active" : ""}`}
-                      style={{ "--i": i } as CSSProperties}
-                      onClick={() => onSelectChat(c.id)}
-                      tabIndex={tab}
-                      title={c.title}
-                    >
-                      <span className="recent-title">{c.title}</span>
-                    </button>
-                  </li>
+                  <RecentRow
+                    key={c.id}
+                    chat={c}
+                    i={i}
+                    active={c.id === activeId}
+                    menuOn={menuOpen && menu?.chat.id === c.id}
+                    renaming={renamingId === c.id}
+                    tab={tab}
+                    onSelect={onSelectChat}
+                    onMore={openMore}
+                    onRename={onRename}
+                  />
                 ))}
               </ul>
             </div>
@@ -731,7 +919,109 @@ function Sidebar({
         </button>
       </div>
 
-      <AccountPop open={acctOpen} anchor={acctAnchor} onClose={() => setAcctOpen(false)} onView={onView} />
+      <AccountPop
+        open={acctOpen}
+        anchor={acctAnchor}
+        onClose={() => setAcctOpen(false)}
+        onView={onView}
+        plan={plan}
+        onLogout={onLogout}
+      />
+
+      {menu && (
+        <Popover
+          key={`${menu.chat.id}-${menu.step}`}
+          open={menuOpen}
+          anchor={menu.anchor}
+          width={228}
+          onClose={() => setMenuOpen(false)}
+          className="menu-pop recent-pop"
+        >
+          {menu.step === "root" ? (
+            <>
+              <button
+                className="pop-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onStartRename(menu.chat.id);
+                }}
+              >
+                <span className="pop-icon">
+                  <I.EditIcon size={16} />
+                </span>
+                <span>名前を編集</span>
+              </button>
+              <button className="pop-item" role="menuitem" onClick={() => setMenu({ ...menu, step: "move" })}>
+                <span className="pop-icon">
+                  <I.FolderIcon size={16} />
+                </span>
+                <span className="pop-name">プロジェクトに移動</span>
+                <I.ChevronRightIcon size={15} />
+              </button>
+              <div className="pop-sep" />
+              <button
+                className="pop-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDeleteChat(menu.chat.id);
+                }}
+              >
+                <span className="pop-icon">
+                  <I.TrashIcon size={16} />
+                </span>
+                <span>削除</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="pop-title">移動先</div>
+              {projects.length === 0 && <p className="pop-empty">プロジェクトがありません</p>}
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  className="pop-item"
+                  role="menuitemradio"
+                  aria-checked={menu.chat.projectId === p.id}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onMoveChat(menu.chat.id, p.id);
+                  }}
+                >
+                  <span className="pop-icon">
+                    <I.FolderIcon size={16} />
+                  </span>
+                  <span className="pop-name">{p.name}</span>
+                  {menu.chat.projectId === p.id && <I.CheckIcon size={16} />}
+                </button>
+              ))}
+              {menu.chat.projectId != null && (
+                <button
+                  className="pop-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onMoveChat(menu.chat.id, null);
+                  }}
+                >
+                  <span className="pop-icon">
+                    <I.CloseIcon size={14} />
+                  </span>
+                  <span>プロジェクトから外す</span>
+                </button>
+              )}
+              <div className="pop-sep" />
+              <button className="pop-item" role="menuitem" onClick={() => setMenu({ ...menu, step: "root" })}>
+                <span className="pop-icon">
+                  <I.ChevronRightIcon size={15} className="flip" />
+                </span>
+                <span>戻る</span>
+              </button>
+            </>
+          )}
+        </Popover>
+      )}
     </aside>
   );
 }
@@ -740,18 +1030,25 @@ function Sidebar({
    入力欄（1行バー・ドロップダウン・送信アニメーション）
    ========================================================== */
 
+type PendingAtt = Att & { leaving?: boolean };
+
 function Composer({
   thinking,
   offline,
   onSend,
   onVoice,
+  replyTo,
+  onClearReply,
 }: {
   thinking: boolean;
   offline: boolean;
-  onSend: (t: string) => void;
+  onSend: (t: string, atts?: Att[]) => void;
   onVoice: () => void;
+  replyTo: ReplyRef | null;
+  onClearReply: () => void;
 }) {
   const [text, setText] = useState("");
+  const [atts, setAtts] = useState<PendingAtt[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusAnchor, setPlusAnchor] = useState<Anchor>({ x: 0, y: 0, above: true });
   const [modelOpen, setModelOpen] = useState(false);
@@ -760,9 +1057,20 @@ function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const plusRef = useRef<HTMLButtonElement>(null);
   const modelRef = useRef<HTMLButtonElement>(null);
+  const photoRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
   const pending = useRef(false);
+  const seq = useRef(0);
   const mic = useMicrophone();
+  const preview = useContext(PreviewCtx);
   const hasText = text.trim().length > 0;
+
+  // 返信先が決まったら、すぐ入力できるように入力欄へフォーカスする
+  useEffect(() => {
+    if (replyTo) taRef.current?.focus();
+  }, [replyTo]);
+  const canSend = hasText || atts.length > 0;
 
   const resize = () => {
     const ta = taRef.current;
@@ -771,18 +1079,45 @@ function Composer({
     ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
   };
 
+  const addFiles = (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const added: PendingAtt[] = Array.from(list).map((f) => {
+      seq.current += 1;
+      const isImg = f.type.startsWith("image/");
+      return {
+        id: Date.now() + seq.current,
+        name: f.name,
+        kind: isImg ? "image" : "file",
+        url: isImg ? URL.createObjectURL(f) : undefined,
+      };
+    });
+    setAtts((xs) => [...xs, ...added]);
+  };
+
+  const removeAtt = (id: number) => {
+    setAtts((xs) => xs.map((a) => (a.id === id ? { ...a, leaving: true } : a)));
+    window.setTimeout(() => setAtts((xs) => xs.filter((a) => a.id !== id)), 220);
+  };
+
   const submit = () => {
     const t = text.trim();
-    if (!t || thinking || pending.current || offline) return;
+    if ((!t && atts.length === 0) || thinking || pending.current || offline) return;
     pending.current = true;
-    flyGhost(t, taRef.current);
+    const sent: Att[] = atts
+      .filter((a) => !a.leaving)
+      .map((a) => ({ id: a.id, name: a.name, kind: a.kind, url: a.url }));
+    if (t) flyGhost(t, taRef.current);
     setText("");
+    setAtts([]);
     requestAnimationFrame(resize);
     // 文字が飛んでいく途中で、メッセージ本体を表示する
-    window.setTimeout(() => {
-      onSend(t);
-      pending.current = false;
-    }, 240);
+    window.setTimeout(
+      () => {
+        onSend(t, sent.length > 0 ? sent : undefined);
+        pending.current = false;
+      },
+      t ? 240 : 0,
+    );
   };
 
   const anchorOf = (el: HTMLElement | null): Anchor | null => {
@@ -791,11 +1126,47 @@ function Composer({
     return { x: r.left, y: r.top, above: true };
   };
 
+  const inputs = { photo: photoRef, file: fileRef, camera: cameraRef } as const;
+
   return (
     <footer className="composer">
       <VoiceBeam stream={mic.stream} type="mobile" theme="dark" strength={0.8}>
         <BorderBeam size="md" colorVariant="mono" strength={0.45} active={thinking} theme="dark">
           <div className="card">
+            {replyTo && (
+              <div className="reply-chip">
+                <span className="reply-bar" />
+                <div className="reply-text">
+                  <b>{replyTo.role === "user" ? "あなたのメッセージに返信" : "アシスタントの回答に返信"}</b>
+                  <small>{replyTo.text}</small>
+                </div>
+                <button className="reply-x" onClick={onClearReply} aria-label="返信を取り消す">
+                  <I.CloseIcon size={10} />
+                </button>
+              </div>
+            )}
+            {atts.length > 0 && (
+              <div className="att-tray">
+                {atts.map((a) => (
+                  <div key={a.id} className={`att-chip ${a.leaving ? "leaving" : ""}`}>
+                    {a.kind === "image" && a.url ? (
+                      <button className="att-thumb" onClick={() => preview(a)} aria-label={`${a.name}を拡大`}>
+                        <img src={a.url} alt={a.name} />
+                      </button>
+                    ) : (
+                      <span className="att-doc">
+                        <I.FileIcon size={18} />
+                        <small>{a.name}</small>
+                      </span>
+                    )}
+                    <button className="att-x" onClick={() => removeAtt(a.id)} aria-label="取り消す">
+                      <I.CloseIcon size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <button
               ref={plusRef}
               className={`round plus ${plusOpen ? "is-open" : ""}`}
@@ -846,19 +1217,19 @@ function Composer({
 
               <div className="swap">
                 <button
-                  className={`send-btn ${hasText ? "" : "is-off"}`}
+                  className={`send-btn ${canSend ? "" : "is-off"}`}
                   onClick={submit}
-                  disabled={thinking || !hasText || offline}
+                  disabled={thinking || !canSend || offline}
                   aria-label="送信"
-                  tabIndex={hasText ? 0 : -1}
+                  tabIndex={canSend ? 0 : -1}
                 >
                   <I.ArrowUpIcon size={18} />
                 </button>
                 <button
-                  className={`voice-pill ${hasText ? "is-off" : ""}`}
+                  className={`voice-pill ${canSend ? "is-off" : ""}`}
                   onClick={onVoice}
                   aria-label="音声チャットを開始"
-                  tabIndex={hasText ? -1 : 0}
+                  tabIndex={canSend ? -1 : 0}
                 >
                   <span className="wave" aria-hidden="true">
                     <i />
@@ -874,10 +1245,22 @@ function Composer({
         </BorderBeam>
       </VoiceBeam>
 
+      <input ref={photoRef} type="file" accept="image/*" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+      <input ref={fileRef} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+
       <Popover open={plusOpen} anchor={plusAnchor} width={276} onClose={() => setPlusOpen(false)} className="menu-pop plus-pop">
         <div className="pop-title">添付</div>
-        {ATTACH_ITEMS.map(({ label, desc, Icon, tone }) => (
-          <button key={label} className="pop-item rich" role="menuitem" onClick={() => setPlusOpen(false)}>
+        {ATTACH_ITEMS.map(({ label, desc, Icon, tone, pick }) => (
+          <button
+            key={label}
+            className="pop-item rich"
+            role="menuitem"
+            onClick={() => {
+              setPlusOpen(false);
+              inputs[pick].current?.click();
+            }}
+          >
             <span className={`pop-icon tone-${tone}`}>
               <Icon size={18} />
             </span>
@@ -1057,7 +1440,14 @@ function ChatScreen({
         )}
       </div>
 
-      <Composer thinking={thinking} offline={offline} onSend={h.onSend} onVoice={h.onVoice} />
+      <Composer
+        thinking={thinking}
+        offline={offline}
+        onSend={h.onSend}
+        onVoice={h.onVoice}
+        replyTo={h.replyTo}
+        onClearReply={h.onClearReply}
+      />
     </>
   );
 }
@@ -1181,14 +1571,27 @@ function VoiceSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 }
 
 /* ==========================================================
-   v11：ライブラリ・プロジェクト・Bot・自動化・設定などの画面
+   v13：ページ・モーダル・ライトボックス・添付の表示
    ========================================================== */
 
-const AUTOMATIONS = [
-  { id: 1, name: "毎朝の天気チェック", desc: "毎朝7時に、その日の天気を通知します" },
-  { id: 2, name: "ニュースの要約", desc: "平日8時に、気になる話題を3件まとめます" },
-  { id: 3, name: "週末の振り返り", desc: "毎週金曜17時に、今週のメモを整理します" },
+const PLAN_LABEL: Record<Plan, string> = {
+  free: "無料プラン",
+  plus: "Plus プラン",
+  pro: "Pro プラン",
+};
+
+const PLANS: { id: Plan; name: string; price: string; note: string; items: string[] }[] = [
+  { id: "free", name: "無料", price: "¥0", note: "まずはお試しに", items: ["基本のチャット", "音声チャット（1日10分）", "画像の添付（1日5枚）"] },
+  { id: "plus", name: "Plus", price: "¥2,900", note: "/月（表示用の仮の価格）", items: ["高速モデルを優先", "音声チャット 無制限", "自動化 10件まで", "プロジェクト 無制限"] },
+  { id: "pro", name: "Pro", price: "¥4,900", note: "/月（表示用の仮の価格）", items: ["すべてのモデル", "自動化 無制限", "新機能への早期アクセス", "優先サポート"] },
 ];
+
+const AUTOMATIONS: Automation[] = [
+  { id: 1, name: "毎朝の天気チェック", desc: "毎日 7:00 ・ その日の天気を通知します", on: true },
+  { id: 2, name: "ニュースの要約", desc: "平日 8:00 ・ 気になる話題を3件まとめます", on: true },
+  { id: 3, name: "週末の振り返り", desc: "毎週金曜 17:00 ・ 今週のメモを整理します", on: false },
+];
+const FREQS = ["毎日", "平日", "毎週金曜"];
 
 const LIBRARY = [
   { id: 1, kind: "文書", title: "旅行の持ち物リスト", date: "12/18" },
@@ -1205,10 +1608,10 @@ const KIND_ICON: Record<string, typeof I.FileIcon> = {
   画像: I.ImageIcon,
 };
 
-const PROJECTS = [
-  { id: 1, name: "引っ越し準備", desc: "物件探しと手続きのまとめ", chats: 8, updated: "今日" },
-  { id: 2, name: "英語学習", desc: "毎日の表現と復習メモ", chats: 23, updated: "昨日" },
-  { id: 3, name: "家庭菜園", desc: "育てている野菜の記録", chats: 5, updated: "12/15" },
+const PROJECT_SEED: Project[] = [
+  { id: 1, name: "引っ越し準備", desc: "物件探しと手続きのまとめ" },
+  { id: 2, name: "英語学習", desc: "毎日の表現と復習メモ" },
+  { id: 3, name: "家庭菜園", desc: "育てている野菜の記録" },
 ];
 
 const BOTS = [
@@ -1218,11 +1621,128 @@ const BOTS = [
 ];
 
 const FAQ = [
-  { q: "チャットを削除するには？", a: "メッセージを長押し（PCは右クリック）して、削除を選んでください。" },
+  { q: "チャットを削除するには？", a: "最近のチャットの「…」から削除できます。メッセージを長押し（PCは右クリック）して消すこともできます。" },
   { q: "音声チャットの使い方は？", a: "入力欄の「話す」を押すと、音声で会話できます。「テキストに戻る」で元に戻せます。" },
   { q: "プランを変更するには？", a: "左下のアカウントを開き、「アップグレード」から変更できます。" },
   { q: "回答が途中で止まるときは？", a: "ネットの接続を確認してから、回答の下の再生成ボタンを押してください。" },
 ];
+
+/* 添付画像の拡大表示（メッセージや入力欄のどこからでも呼べるように） */
+const PreviewCtx = createContext<(a: Att) => void>(() => {});
+
+function AttGrid({ atts }: { atts: Att[] }) {
+  const preview = useContext(PreviewCtx);
+  return (
+    <div className="att-grid">
+      {atts.map((a, i) =>
+        a.kind === "image" && a.url ? (
+          <button
+            key={a.id}
+            className="att-img"
+            style={{ "--i": i } as CSSProperties}
+            onClick={() => preview(a)}
+            aria-label={`${a.name}を拡大`}
+          >
+            <img src={a.url} alt={a.name} />
+          </button>
+        ) : (
+          <span key={a.id} className="att-file-pill" style={{ "--i": i } as CSSProperties}>
+            <I.FileIcon size={15} />
+            <span>{a.name}</span>
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
+
+function Lightbox({ att, onClose }: { att: Att | null; onClose: () => void }) {
+  const [last, setLast] = useState<Att | null>(att);
+  const [zoom, setZoom] = useState(false);
+  const { present, leaving } = usePresence(!!att, 240);
+  if (att && att !== last) {
+    setLast(att);
+    setZoom(false);
+  }
+
+  useEffect(() => {
+    if (!att) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", k, true);
+    return () => window.removeEventListener("keydown", k, true);
+  }, [att, onClose]);
+
+  if (!present || !last) return null;
+  const isImg = last.kind === "image" && !!last.url;
+
+  return createPortal(
+    <div className={`lightbox ${leaving ? "leaving" : ""}`} role="dialog" aria-modal="true" aria-label={last.name}>
+      <div
+        className={`lb-stage ${zoom ? "zoomed" : ""}`}
+        onClick={(e) => {
+          // 画像をタップで拡大・縮小、それ以外の場所をタップで閉じる
+          if (isImg && e.target instanceof HTMLImageElement) setZoom((z) => !z);
+          else onClose();
+        }}
+      >
+        {isImg ? (
+          <img src={last.url} alt={last.name} draggable={false} />
+        ) : (
+          <div className="lb-file">
+            <I.FileIcon size={44} />
+            <b>{last.name}</b>
+          </div>
+        )}
+      </div>
+      <button className="lb-close" onClick={onClose} aria-label="閉じる">
+        <I.CloseIcon size={13} />
+      </button>
+      <p className="lb-hint">{isImg ? (zoom ? "タップで元に戻す" : "画像をタップで拡大") : ""}</p>
+    </div>,
+    document.body,
+  );
+}
+
+function Modal({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+  const { present, leaving } = usePresence(open, 260);
+
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [open, onClose]);
+
+  if (!present) return null;
+  return createPortal(
+    <div className={`modal-root ${leaving ? "leaving" : ""}`}>
+      <div className="modal-backdrop" onClick={onClose} />
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="modal-title">
+          <h3>{title}</h3>
+          <button className="circle-btn sm" onClick={onClose} aria-label="閉じる">
+            <I.CloseIcon size={16} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="field">
+      <span>{label}</span>
+      {children}
+    </div>
+  );
+}
 
 function PageShell({ title, desc, action, children }: { title: string; desc: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -1301,37 +1821,95 @@ function SetRow({
   );
 }
 
-function AutomationPage({ flash }: { flash: (t: string) => void }) {
-  const [items, setItems] = useState(() => AUTOMATIONS.map((a) => ({ ...a, on: a.id !== 3 })));
+function AutomationPage({
+  automations,
+  setAutomations,
+  flash,
+}: {
+  automations: Automation[];
+  setAutomations: (f: (xs: Automation[]) => Automation[]) => void;
+  flash: (t: string) => void;
+}) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [note, setNote] = useState("");
+  const [freq, setFreq] = useState(FREQS[0]);
+  const [time, setTime] = useState("08:00");
+
+  const close = () => setCreating(false);
+  const create = () => {
+    const n = name.trim();
+    if (!n) return;
+    const detail = note.trim() ? ` ・ ${note.trim()}` : "";
+    setAutomations((xs) => [{ id: Date.now(), name: n, desc: `${freq} ${time}${detail}`, on: true }, ...xs]);
+    setName("");
+    setNote("");
+    setCreating(false);
+    flash("自動化を作成しました");
+  };
+
   return (
     <PageShell
       title="自動化"
       desc="決まった時間に、Claude が自動で作業します"
       action={
-        <button className="pill-btn sm" onClick={() => flash("自動化の作成は準備中です")}>
+        <button className="pill-btn sm" onClick={() => setCreating(true)}>
           <I.PlusIcon size={15} />
-          <span>新規</span>
+          <span>新規作成</span>
         </button>
       }
     >
-      <div className="set-card">
-        {items.map((a, i) => (
-          <div key={a.id} className="set-row" style={{ "--i": i } as CSSProperties}>
-            <span className="row-icon">
-              <I.AutomationIcon size={17} />
-            </span>
-            <span className="row-text">
-              <b>{a.name}</b>
-              <small>{a.desc}</small>
-            </span>
-            <Switch
-              label={a.name}
-              on={a.on}
-              onChange={(v) => setItems((xs) => xs.map((x) => (x.id === a.id ? { ...x, on: v } : x)))}
-            />
+      {automations.length === 0 ? (
+        <p className="page-empty">自動化はまだありません</p>
+      ) : (
+        <div className="set-card">
+          {automations.map((a, i) => (
+            <div key={a.id} className="set-row" style={{ "--i": i } as CSSProperties}>
+              <span className="row-icon">
+                <I.AutomationIcon size={17} />
+              </span>
+              <span className="row-text">
+                <b>{a.name}</b>
+                <small>{a.desc}</small>
+              </span>
+              <Switch
+                label={a.name}
+                on={a.on}
+                onChange={(v) => setAutomations((xs) => xs.map((x) => (x.id === a.id ? { ...x, on: v } : x)))}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Modal open={creating} title="自動化を作成" onClose={close}>
+        <Field label="名前">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例：毎朝のニュース" maxLength={30} autoFocus />
+        </Field>
+        <Field label="内容">
+          <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="例：気になる話題を3件まとめる" />
+        </Field>
+        <Field label="頻度">
+          <div className="seg">
+            {FREQS.map((f) => (
+              <button key={f} className={freq === f ? "on" : ""} onClick={() => setFreq(f)}>
+                {f}
+              </button>
+            ))}
           </div>
-        ))}
-      </div>
+        </Field>
+        <Field label="時刻">
+          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </Field>
+        <div className="modal-actions">
+          <button className="ghost-pill sm" onClick={close}>
+            キャンセル
+          </button>
+          <button className="pill-btn sm" disabled={!name.trim()} onClick={create}>
+            作成する
+          </button>
+        </div>
+      </Modal>
     </PageShell>
   );
 }
@@ -1377,38 +1955,125 @@ function LibraryPage() {
   );
 }
 
-function ProjectsPage({ onNewChat, flash }: { onNewChat: () => void; flash: (t: string) => void }) {
+function ProjectCard({
+  p,
+  i,
+  chats,
+  onNewChat,
+  onOpenChat,
+}: {
+  p: Project;
+  i: number;
+  chats: Chat[];
+  onNewChat: (projectId: number) => void;
+  onOpenChat: (id: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="card-item" style={{ "--i": i } as CSSProperties}>
+      <div className="card-top">
+        <span className="tile tone-violet">
+          <I.FolderIcon size={18} />
+        </span>
+        <span className="meta">{chats.length}件</span>
+      </div>
+      <b>{p.name}</b>
+      <small>{p.desc}</small>
+      <div className={`collapse ${open ? "open" : ""} proj-collapse`}>
+        <div className="inner">
+          {chats.length === 0 ? (
+            <p className="proj-empty">まだチャットがありません</p>
+          ) : (
+            <ul className="proj-chats">
+              {chats.map((c) => (
+                <li key={c.id}>
+                  <button onClick={() => onOpenChat(c.id)}>{c.title}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <div className="card-foot">
+        <button className="ghost-pill sm" onClick={() => setOpen((o) => !o)}>
+          {open ? "閉じる" : "チャット一覧"}
+        </button>
+        <button className="ghost-pill sm" onClick={() => onNewChat(p.id)}>
+          チャットを開始
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ProjectsPage({
+  projects,
+  chats,
+  onCreate,
+  onNewChat,
+  onOpenChat,
+  flash,
+}: {
+  projects: Project[];
+  chats: Chat[];
+  onCreate: (name: string) => void;
+  onNewChat: (projectId: number) => void;
+  onOpenChat: (id: number) => void;
+  flash: (t: string) => void;
+}) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const close = () => setCreating(false);
+  const create = () => {
+    const n = name.trim();
+    if (!n) return;
+    onCreate(n);
+    flash(`「${n}」を作成しました`);
+    setName("");
+    setCreating(false);
+  };
+
   return (
     <PageShell
       title="プロジェクト"
-      desc="テーマごとにチャットと資料をまとめます"
+      desc="テーマごとにチャットをまとめます"
       action={
-        <button className="pill-btn sm" onClick={() => flash("プロジェクトの作成は準備中です")}>
+        <button className="pill-btn sm" onClick={() => setCreating(true)}>
           <I.PlusIcon size={15} />
-          <span>新規</span>
+          <span>新規作成</span>
         </button>
       }
     >
-      <div className="card-grid">
-        {PROJECTS.map((p, i) => (
-          <div key={p.id} className="card-item" style={{ "--i": i } as CSSProperties}>
-            <div className="card-top">
-              <span className="tile tone-violet">
-                <I.FolderIcon size={18} />
-              </span>
-              <span className="meta">{p.updated}</span>
-            </div>
-            <b>{p.name}</b>
-            <small>{p.desc}</small>
-            <div className="card-foot">
-              <span>チャット {p.chats}件</span>
-              <button className="ghost-pill sm" onClick={onNewChat}>
-                チャットを開始
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
+      {projects.length === 0 ? (
+        <p className="page-empty">プロジェクトはまだありません</p>
+      ) : (
+        <div className="card-grid">
+          {projects.map((p, i) => (
+            <ProjectCard
+              key={p.id}
+              p={p}
+              i={i}
+              chats={chats.filter((c) => c.projectId === p.id)}
+              onNewChat={onNewChat}
+              onOpenChat={onOpenChat}
+            />
+          ))}
+        </div>
+      )}
+
+      <Modal open={creating} title="プロジェクトを作成" onClose={close}>
+        <Field label="名前">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例：旅行の計画" maxLength={30} autoFocus />
+        </Field>
+        <div className="modal-actions">
+          <button className="ghost-pill sm" onClick={close}>
+            キャンセル
+          </button>
+          <button className="pill-btn sm" disabled={!name.trim()} onClick={create}>
+            作成する
+          </button>
+        </div>
+      </Modal>
     </PageShell>
   );
 }
@@ -1429,12 +2094,50 @@ function BotsPage({ onNewChat }: { onNewChat: () => void }) {
             <small>{b.desc}</small>
             <div className="card-foot">
               <span />
-              <button className="ghost-pill sm" onClick={onNewChat}>
+              <button className="ghost-pill sm" onClick={() => onNewChat()}>
                 話しかける
               </button>
             </div>
           </div>
         ))}
+      </div>
+    </PageShell>
+  );
+}
+
+function PlansPage({ plan, onPlan }: { plan: Plan; onPlan: (p: Plan) => void }) {
+  return (
+    <PageShell title="プラン" desc="使い方に合わせて選べます">
+      <div className="card-grid">
+        {PLANS.map((p, i) => {
+          const current = p.id === plan;
+          return (
+            <div key={p.id} className={`card-item plan-card ${current ? "current" : ""}`} style={{ "--i": i } as CSSProperties}>
+              <div className="card-top">
+                <span className="plan-name">{p.name}</span>
+                {current && <span className="tag on-tag">利用中</span>}
+              </div>
+              <div className="plan-price">
+                <b>{p.price}</b>
+                <small>{p.note}</small>
+              </div>
+              <ul className="plan-items">
+                {p.items.map((t) => (
+                  <li key={t}>
+                    <I.CheckIcon size={14} />
+                    <span>{t}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="card-foot">
+                <span />
+                <button className={`${current ? "ghost-pill" : "pill-btn"} sm`} disabled={current} onClick={() => onPlan(p.id)}>
+                  {current ? "現在のプラン" : "このプランにする"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </PageShell>
   );
@@ -1452,26 +2155,13 @@ function SettingsPage({ flash }: { flash: (t: string) => void }) {
         <SetRow label="テーマ" value="ダーク" onClick={() => flash("テーマの変更は準備中です")} />
         <SetRow label="既定のモデル" value="ファスト" onClick={() => flash("既定のモデルの変更は準備中です")} />
       </SetGroup>
-
       <SetGroup title="回答と音声">
-        <SetRow
-          label="回答を読み上げる"
-          desc="音声チャットで、回答を声で聞けます"
-          right={<Switch label="回答を読み上げる" on={voice} onChange={setVoice} />}
-        />
+        <SetRow label="回答を読み上げる" desc="音声チャットで、回答を声で聞けます" right={<Switch label="回答を読み上げる" on={voice} onChange={setVoice} />} />
       </SetGroup>
-
       <SetGroup title="通知">
-        <SetRow
-          label="新しい返信の通知"
-          right={<Switch label="新しい返信の通知" on={notifyReply} onChange={setNotifyReply} />}
-        />
-        <SetRow
-          label="自動化の結果の通知"
-          right={<Switch label="自動化の結果の通知" on={notifyAuto} onChange={setNotifyAuto} />}
-        />
+        <SetRow label="新しい返信の通知" right={<Switch label="新しい返信の通知" on={notifyReply} onChange={setNotifyReply} />} />
+        <SetRow label="自動化の結果の通知" right={<Switch label="自動化の結果の通知" on={notifyAuto} onChange={setNotifyAuto} />} />
       </SetGroup>
-
       <SetGroup title="データ">
         <SetRow
           label="チャット履歴を保存"
@@ -1543,22 +2233,47 @@ function HelpPage({ flash }: { flash: (t: string) => void }) {
   );
 }
 
-function Pages({ view, onNewChat, flash }: { view: Exclude<View, "chat">; onNewChat: () => void; flash: (t: string) => void }) {
-  switch (view) {
+type PagesProps = {
+  view: Exclude<View, "chat">;
+  chats: Chat[];
+  projects: Project[];
+  onCreateProject: (name: string) => void;
+  automations: Automation[];
+  setAutomations: (f: (xs: Automation[]) => Automation[]) => void;
+  plan: Plan;
+  onPlan: (p: Plan) => void;
+  onNewChat: (projectId?: number | null) => void;
+  onOpenChat: (id: number) => void;
+  flash: (t: string) => void;
+};
+
+function Pages(p: PagesProps) {
+  switch (p.view) {
     case "automation":
-      return <AutomationPage flash={flash} />;
+      return <AutomationPage automations={p.automations} setAutomations={p.setAutomations} flash={p.flash} />;
     case "library":
       return <LibraryPage />;
     case "projects":
-      return <ProjectsPage onNewChat={onNewChat} flash={flash} />;
+      return (
+        <ProjectsPage
+          projects={p.projects}
+          chats={p.chats}
+          onCreate={p.onCreateProject}
+          onNewChat={(pid) => p.onNewChat(pid)}
+          onOpenChat={p.onOpenChat}
+          flash={p.flash}
+        />
+      );
     case "bots":
-      return <BotsPage onNewChat={onNewChat} />;
+      return <BotsPage onNewChat={() => p.onNewChat()} />;
+    case "plans":
+      return <PlansPage plan={p.plan} onPlan={p.onPlan} />;
     case "settings":
-      return <SettingsPage flash={flash} />;
+      return <SettingsPage flash={p.flash} />;
     case "usage":
       return <UsagePage />;
     case "help":
-      return <HelpPage flash={flash} />;
+      return <HelpPage flash={p.flash} />;
   }
 }
 
@@ -1570,6 +2285,15 @@ export default function App() {
   const [chats, setChats] = useState<Chat[]>(() => [{ id: 0, title: "新しいチャット", messages: [] }, ...seedChats]);
   const [activeId, setActiveId] = useState(0);
   const [view, setView] = useState<View>("chat");
+  const [projects, setProjects] = useState<Project[]>(() => PROJECT_SEED);
+  const [automations, setAutomations] = useState<Automation[]>(() => AUTOMATIONS);
+  const [plan, setPlan] = useState<Plan>("free");
+  const [loggedIn, setLoggedIn] = useState(true);
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<Att | null>(null);
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
+  const [tip, setTip] = useState<Tip | null>(null);
   const [sideOpen, setSideOpen] = useState(() => {
     const p = new URLSearchParams(window.location.search).get("side");
     return p === "1" || (p === null && isDesktop());
@@ -1590,6 +2314,8 @@ export default function App() {
   const shellRef = useRef<HTMLDivElement>(null);
   const toastTimer = useRef<number | null>(null);
   const gesture = useRef<{ x0: number; y0: number; p0: number; decided: boolean; active: boolean; p: number } | null>(null);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  const wheelAt = useRef(0);
   const active = chats.find((c) => c.id === activeId) ?? chats[0];
 
   useEffect(() => {
@@ -1599,6 +2325,7 @@ export default function App() {
       setVoiceOpen(false);
       setSearchOpen(false);
       setQuery("");
+      setRenamingId(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1610,11 +2337,18 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 1600);
   };
 
-  /* ---- スワイプ：画面のどこからでも開閉（スマホのみ） ---- */
+  /* ---- スワイプ：スマホは画面のどこからでも、PCはサイドバー上で ---- */
   const setP = (p: number) => shellRef.current?.style.setProperty("--p", String(p));
 
   const onTouchStart = (e: TouchEvent) => {
-    if (voiceOpen || isDesktop()) return;
+    if (isDesktop()) {
+      const tg = e.target as HTMLElement;
+      if (!tg.closest?.(".sidebar") || tg.closest?.("input, textarea")) return;
+      const t = e.touches[0];
+      swipe.current = { x: t.clientX, y: t.clientY };
+      return;
+    }
+    if (voiceOpen) return;
     const target = e.target as HTMLElement;
     if (target.closest?.("textarea, input, pre, .code, .pop, .modal")) return;
     const t = e.touches[0];
@@ -1646,6 +2380,16 @@ export default function App() {
   };
 
   const onTouchEnd = (e: TouchEvent) => {
+    if (isDesktop()) {
+      const s = swipe.current;
+      swipe.current = null;
+      if (!s) return;
+      const last = e.changedTouches[0];
+      const dx = last.clientX - s.x;
+      const dy = last.clientY - s.y;
+      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) setSideOpen(dx > 0);
+      return;
+    }
     const g = gesture.current;
     gesture.current = null;
     if (!g || !g.active) return;
@@ -1658,10 +2402,21 @@ export default function App() {
     setSideOpen(open);
   };
 
+  /* PCでトラックパッドの横スワイプでも開閉する（サイドバー上で） */
+  const onWheel = (e: RWheelEvent<HTMLDivElement>) => {
+    if (!isDesktop()) return;
+    if (!(e.target as HTMLElement).closest(".sidebar")) return;
+    if (Math.abs(e.deltaX) < 24 || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return;
+    const now = Date.now();
+    if (now - wheelAt.current < 700) return;
+    wheelAt.current = now;
+    setSideOpen(e.deltaX < 0);
+  };
+
   /* ---- チャット操作 ---- */
-  const newChat = () => {
+  const newChat = (projectId: number | null = null) => {
     const id = Date.now();
-    setChats((cs) => [{ id, title: "新しいチャット", messages: [] }, ...cs]);
+    setChats((cs) => [{ id, title: "新しいチャット", messages: [], projectId }, ...cs]);
     setActiveId(id);
     setView("chat");
     setEditingId(null);
@@ -1694,20 +2449,20 @@ export default function App() {
     }, 1800);
   };
 
-  const send = (chatId: number, text: string) => {
+  const send = (chatId: number, text: string, atts?: Att[], reply?: ReplyRef) => {
     if (thinkingFor !== null) return;
     setChats((cs) =>
       cs.map((c) =>
         c.id === chatId
           ? {
               ...c,
-              title: c.messages.length === 0 ? text.slice(0, 16) : c.title,
-              messages: [...c.messages, { id: Date.now(), role: "user", text }],
+              title: c.messages.length === 0 ? (text || "添付ファイル").slice(0, 16) : c.title,
+              messages: [...c.messages, { id: Date.now(), role: "user", text, atts, reply }],
             }
           : c,
       ),
     );
-    respond(chatId, text);
+    respond(chatId, text || "添付ファイル");
   };
 
   const saveEdit = (msgId: number, text: string) => {
@@ -1755,14 +2510,41 @@ export default function App() {
     flash("削除しました");
   };
 
+  /* ---- 最近のチャットの「…」メニューの操作 ---- */
+  const renameChat = (id: number, title: string | null) => {
+    if (title !== null && title.trim()) {
+      const t = title.trim();
+      setChats((cs) => cs.map((c) => (c.id === id ? { ...c, title: t } : c)));
+    }
+    setRenamingId(null);
+  };
+
+  const moveChat = (id: number, projectId: number | null) => {
+    setChats((cs) => cs.map((c) => (c.id === id ? { ...c, projectId } : c)));
+    const name = projectId === null ? null : projects.find((p) => p.id === projectId)?.name;
+    flash(name ? `「${name}」に移動しました` : "プロジェクトから外しました");
+  };
+
+  const deleteChat = (id: number) => {
+    const rest = chats.filter((c) => c.id !== id);
+    const fresh: Chat = { id: Date.now(), title: "新しいチャット", messages: [], projectId: null };
+    const list = rest.length > 0 ? rest : [fresh];
+    setChats(list);
+    if (activeId === id) setActiveId(list[0].id);
+    setRenamingId(null);
+    flash("削除しました");
+  };
+
   const menuItems: MenuItem[] = menu
     ? menu.msg.role === "user"
       ? [
+          { label: "返信", Icon: I.ReplyIcon, fn: () => setReplyTo({ id: menu.msg.id, role: menu.msg.role, text: menu.msg.text.slice(0, 160) }) },
           { label: "編集", Icon: I.EditIcon, fn: () => setEditingId(menu.msg.id) },
           { label: "コピー", Icon: I.CopyIcon, fn: () => copy(menu.msg.text) },
           { label: "削除", Icon: I.TrashIcon, fn: () => removeMsg(menu.msg.id), danger: true },
         ]
       : [
+          { label: "返信", Icon: I.ReplyIcon, fn: () => setReplyTo({ id: menu.msg.id, role: menu.msg.role, text: menu.msg.text.slice(0, 160) }) },
           { label: "コピー", Icon: I.CopyIcon, fn: () => copy(menu.msg.text) },
           { label: "共有", Icon: I.ShareIcon, fn: () => share(menu.msg.text) },
           { label: "再生成", Icon: I.RefreshIcon, fn: () => regen(menu.msg.id) },
@@ -1770,8 +2552,47 @@ export default function App() {
         ]
     : [];
 
+  const preview = (a: Att) => setLightbox(a);
+
+  /* 文字を選ぶと、近くに「返信」が出る */
+  useEffect(() => {
+    const onSel = () => {
+      const sel = window.getSelection();
+      const an = sel?.anchorNode;
+      const el = an instanceof Element ? an : an?.parentElement;
+      const mEl = el?.closest<HTMLElement>("[data-mid]");
+      const text = sel?.toString().trim() ?? "";
+      const focusedField = document.activeElement?.matches("textarea, input");
+      if (!sel || sel.isCollapsed || !text || !mEl || !mEl.closest(".messages") || focusedField) {
+        setTip(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      setTip({
+        text: text.slice(0, 160),
+        id: Number(mEl.dataset.mid),
+        role: mEl.classList.contains("user") ? "user" : "assistant",
+        x: rect.left + rect.width / 2,
+        y: rect.top,
+      });
+    };
+    // スクロールしたら位置がずれるので消す
+    const onScroll = () => setTip(null);
+    document.addEventListener("selectionchange", onSel);
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("selectionchange", onSel);
+      document.removeEventListener("scroll", onScroll, true);
+    };
+  }, []);
+
   const handlers: Handlers = {
-    onSend: (t) => send(active.id, t),
+    onSend: (t, atts) => {
+      send(active.id, t, atts, replyTo ?? undefined);
+      setReplyTo(null);
+    },
+    replyTo,
+    onClearReply: () => setReplyTo(null),
     onVoice: () => setVoiceOpen(true),
     onMenu: (m, x, y) => {
       setMenu({ msg: m, x, y });
@@ -1801,125 +2622,210 @@ export default function App() {
   };
 
   return (
-    <div
-      ref={shellRef}
-      className={`shell ${sideOpen ? "side-open" : ""} ${dragging ? "dragging" : ""}`}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
-      onTouchEnd={onTouchEnd}
-      onTouchCancel={onTouchEnd}
-    >
-      <Sidebar
-        open={sideOpen}
-        searchOpen={searchOpen}
-        onToggleSearch={toggleSearch}
-        query={query}
-        onQuery={setQuery}
-        chats={chats}
-        activeId={active.id}
-        onSelectChat={(id) => {
-          setActiveId(id);
-          setView("chat");
-          setFocusId(null);
-          setEditingId(null);
-          if (!isDesktop()) setSideOpen(false);
-        }}
-        onOpenResult={openResult}
-        view={view}
-        onView={(v) => {
-          setView(v);
-          if (!isDesktop()) setSideOpen(false);
-        }}
-        onToggle={() => setSideOpen((o) => !o)}
-        onNew={() => {
-          newChat();
-          if (!isDesktop()) setSideOpen(false);
-        }}
-      />
-      <div className="scrim" onClick={() => setSideOpen(false)} aria-hidden="true" />
+    <PreviewCtx.Provider value={preview}>
+      <div
+        ref={shellRef}
+        className={`shell ${sideOpen ? "side-open" : ""} ${dragging ? "dragging" : ""}`}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
+        onWheel={onWheel}
+      >
+        <Sidebar
+          open={sideOpen}
+          searchOpen={searchOpen}
+          onToggleSearch={toggleSearch}
+          query={query}
+          onQuery={setQuery}
+          chats={chats}
+          activeId={active.id}
+          onSelectChat={(id) => {
+            setActiveId(id);
+            setView("chat");
+            setFocusId(null);
+            setEditingId(null);
+            setRenamingId(null);
+            if (!isDesktop()) setSideOpen(false);
+          }}
+          onOpenResult={openResult}
+          onToggle={() => setSideOpen((o) => !o)}
+          onNew={() => {
+            newChat();
+            if (!isDesktop()) setSideOpen(false);
+          }}
+          view={view}
+          onView={(v) => {
+            setView(v);
+            if (!isDesktop()) setSideOpen(false);
+          }}
+          projects={projects}
+          renamingId={renamingId}
+          onStartRename={(id) => setRenamingId(id)}
+          onRename={renameChat}
+          onMoveChat={moveChat}
+          onDeleteChat={deleteChat}
+          plan={plan}
+          onLogout={() => setLogoutOpen(true)}
+        />
+        <div className="scrim" onClick={() => setSideOpen(false)} aria-hidden="true" />
 
-      <main className="panel" aria-hidden={voiceOpen}>
-        <header className="topbar">
-          <button className="circle-btn menu-btn" onClick={() => setSideOpen((o) => !o)} aria-label="サイドバーを開閉">
-            <I.MenuIcon size={19} />
-          </button>
-          <div className="title" key={view === "chat" ? active.title : view}>
-            {view === "chat" ? active.title : VIEW_TITLE[view]}
-          </div>
-          <button className="circle-btn" onClick={newChat} aria-label="新しいチャット">
-            <I.ComposeIcon size={18} />
-          </button>
-        </header>
+        <main className="panel" aria-hidden={voiceOpen}>
+          <header className="topbar">
+            <button className="circle-btn menu-btn" onClick={() => setSideOpen((o) => !o)} aria-label="サイドバーを開閉">
+              <I.MenuIcon size={19} />
+            </button>
+            <div className="title" key={view === "chat" ? active.title : view}>
+              {view === "chat" ? active.title : VIEW_TITLE[view]}
+            </div>
+            <button className="circle-btn" onClick={() => newChat()} aria-label="新しいチャット">
+              <I.ComposeIcon size={18} />
+            </button>
+          </header>
 
-        {view === "chat" ? (
-          <ChatScreen
-            chat={active}
-            thinking={thinkingFor === active.id}
-            editingId={editingId}
-            focusId={focusId}
-            offline={!online}
-            h={handlers}
-          />
-        ) : (
-          <Pages view={view} onNewChat={newChat} flash={flash} />
-        )}
-      </main>
+          {view === "chat" ? (
+            <ChatScreen
+              chat={active}
+              thinking={thinkingFor === active.id}
+              editingId={editingId}
+              focusId={focusId}
+              offline={!online}
+              h={handlers}
+            />
+          ) : (
+            <Pages
+              view={view}
+              chats={chats}
+              projects={projects}
+              onCreateProject={(name) =>
+                setProjects((ps) => [...ps, { id: Date.now(), name, desc: "チャットを整理するプロジェクト" }])
+              }
+              automations={automations}
+              setAutomations={setAutomations}
+              plan={plan}
+              onPlan={(p) => {
+                setPlan(p);
+                flash(`${PLAN_LABEL[p]}に変更しました`);
+              }}
+              onNewChat={(pid) => newChat(pid ?? null)}
+              onOpenChat={(id) => {
+                setActiveId(id);
+                setView("chat");
+                setFocusId(null);
+                setEditingId(null);
+              }}
+              flash={flash}
+            />
+          )}
+        </main>
 
-      <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+        <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
 
-      {menu && (
-        <Popover
-          open={menuOpen}
-          anchor={{ x: menu.x, y: menu.y, above: false }}
-          width={190}
-          onClose={() => setMenuOpen(false)}
-          className="ctx-pop"
-        >
-          {menuItems.map(({ label, Icon, fn, danger }) => (
+        <Lightbox att={lightbox} onClose={() => setLightbox(null)} />
+
+        <Modal open={logoutOpen} title="ログアウトしますか？" onClose={() => setLogoutOpen(false)}>
+          <p className="modal-text">ログアウトすると、この端末からアカウントが外れます。</p>
+          <div className="modal-actions">
+            <button className="ghost-pill sm" onClick={() => setLogoutOpen(false)}>
+              キャンセル
+            </button>
             <button
-              key={label}
-              className={`pop-item ${danger ? "danger" : ""}`}
-              role="menuitem"
+              className="pill-btn sm danger-btn"
               onClick={() => {
-                setMenuOpen(false);
-                fn();
+                setLogoutOpen(false);
+                setLoggedIn(false);
               }}
             >
-              <span className="pop-icon">
-                <Icon size={16} />
-              </span>
-              <span>{label}</span>
+              ログアウト
             </button>
-          ))}
-        </Popover>
-      )}
+          </div>
+        </Modal>
 
-      {offlineBar.present && (
-        <div className={`offline-bar ${offlineBar.leaving ? "leaving" : ""}`} role="alert">
-          <span className="offline-icon">
-            <I.WifiOffIcon size={17} />
-          </span>
-          <span className="offline-text">
-            <b>ネットに繋がってないです</b>
-            <small>{retryNote ? "まだ繋がっていません。繋げてからもう一度お試しください" : "繋げてください"}</small>
-          </span>
-          <button
-            className="offline-btn"
-            onClick={() => {
-              if (navigator.onLine) return;
-              setRetryNote(true);
-            }}
-          >
-            再接続を確認
-          </button>
-        </div>
-      )}
+        {!loggedIn && (
+          <div className="logged-out" role="dialog" aria-label="ログアウト">
+            <div className="lo-logo">
+              <I.LogoMark size={96} />
+            </div>
+            <h2>ログアウトしました</h2>
+            <p>またのご利用をお待ちしています</p>
+            <button
+              className="pill-btn"
+              onClick={() => {
+                setLoggedIn(true);
+                flash("ログインしました");
+              }}
+            >
+              ログイン
+            </button>
+          </div>
+        )}
 
-      {toast && (
-        <div className="toast" key={toast.k} role="status">
-          {toast.t}
-        </div>
-      )}
-    </div>
+        {menu && (
+          <Popover open={menuOpen} anchor={{ x: menu.x, y: menu.y, above: false }} width={190} onClose={() => setMenuOpen(false)} className="ctx-pop">
+            {menuItems.map(({ label, Icon, fn, danger }) => (
+              <button
+                key={label}
+                className={`pop-item ${danger ? "danger" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  fn();
+                }}
+              >
+                <span className="pop-icon">
+                  <Icon size={16} />
+                </span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </Popover>
+        )}
+
+        {offlineBar.present && (
+          <div className={`offline-bar ${offlineBar.leaving ? "leaving" : ""}`} role="alert">
+            <span className="offline-icon">
+              <I.WifiOffIcon size={17} />
+            </span>
+            <span className="offline-text">
+              <b>ネットに繋がってないです</b>
+              <small>{retryNote ? "まだ繋がっていません。繋げてからもう一度お試しください" : "繋げてください"}</small>
+            </span>
+            <button
+              className="offline-btn"
+              onClick={() => {
+                if (navigator.onLine) return;
+                setRetryNote(true);
+              }}
+            >
+              再接続を確認
+            </button>
+          </div>
+        )}
+
+        {tip && (
+          <div className="reply-tip" style={{ left: tip.x, top: tip.y }}>
+            <button
+              className="reply-tip-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setReplyTo({ id: tip.id, role: tip.role, text: tip.text });
+                setTip(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+            >
+              <I.ReplyIcon size={15} />
+              <span>返信</span>
+            </button>
+          </div>
+        )}
+
+        {toast && (
+          <div className="toast" key={toast.k} role="status">
+            {toast.t}
+          </div>
+        )}
+      </div>
+    </PreviewCtx.Provider>
   );
 }
