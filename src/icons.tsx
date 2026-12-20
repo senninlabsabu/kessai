@@ -170,3 +170,58 @@ export const CodeIcon = (p: IconProps) => (
     <path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5.5l-3 13" />
   </Base>
 );
+
+export const ShareIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M12 3v12M8 7l4-4 4 4" />
+    <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+  </Base>
+);
+
+export const RefreshIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M20 12a8 8 0 1 1-2.3-5.6" />
+    <path d="M20 4v5h-5" />
+  </Base>
+);
+
+export const ThumbUpIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M7 11v9H4v-9h3zM7 11l4-7a2 2 0 0 1 2 2v3h5.5a2 2 0 0 1 2 2.3l-1.2 6.5a2 2 0 0 1-2 1.7H7" />
+  </Base>
+);
+
+export const ThumbDownIcon = (p: IconProps) => (
+  <Base {...p}>
+    <g transform="rotate(180 12 12)">
+      <path d="M7 11v9H4v-9h3zM7 11l4-7a2 2 0 0 1 2 2v3h5.5a2 2 0 0 1 2 2.3l-1.2 6.5a2 2 0 0 1-2 1.7H7" />
+    </g>
+  </Base>
+);
+
+export const EditIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+    <path d="M13.5 6.5l4 4" />
+  </Base>
+);
+
+export const TrashIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
+  </Base>
+);
+
+export const FileIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+    <path d="M14 3v5h5" />
+  </Base>
+);
+
+export const CameraIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+    <circle cx="12" cy="13" r="3.5" />
+  </Base>
+);
